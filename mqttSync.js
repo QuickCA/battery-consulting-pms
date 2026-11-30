@@ -27,6 +27,7 @@
   var instanceId = 'pms-' + Math.random().toString(36).slice(2, 10);
   var lastToastAt = 0;
   var lastPublished = '';
+  var receivedRemote = false;
 
   function api() { return window.__PMS_API__; }
   function en() { try { return !!(window.I18N && window.I18N.lang === 'en'); } catch (e) { return false; } }
@@ -126,6 +127,7 @@
     var d = msg.data;
     if (!Array.isArray(d.issues) || !Array.isArray(d.actions) ||
         !Array.isArray(d.decisions) || !Array.isArray(d.reports)) return;  /* validate shape */
+    receivedRemote = true;
     var a = api();
     if (!a) return;
     var local = a.getDB();
@@ -187,18 +189,18 @@
       connected = true;
       client.subscribe(TOPIC, { qos: 1 }, function (err) {
         if (err) { setStatus('error', (err && err.message) || 'SUBSCRIBE_FAILED'); return; }
-        /* If we have local data, seed the shared snapshot after subscription.
-           Wait briefly so a retained message can arrive first and be merged;
-           only publish if our data still differs from what we last sent. */
-        var a = api();
-        if (a && hasContent(a.getDB())) {
-          clearTimeout(pushTimer);
-          pushTimer = setTimeout(function () {
-            if (a && canon(a.getDB()) !== lastPublished) publish();
-          }, PUSH_DEBOUNCE_MS + 400);
-        } else {
-          setStatus('ok');   /* retained snapshot will arrive via message */
-        }
+        /* If no retained snapshot exists (first computer / shared data was
+           cleared) but this browser has local data, seed it unconditionally.
+           Wait briefly so a retained message can arrive first. */
+        clearTimeout(pushTimer);
+        pushTimer = setTimeout(function () {
+          var a = api();
+          if (!receivedRemote && a && hasContent(a.getDB())) {
+            publish();                    /* restore local data to shared store */
+          } else {
+            setStatus('ok');
+          }
+        }, PUSH_DEBOUNCE_MS + 600);
       });
     });
 
