@@ -213,6 +213,95 @@ function nextId(arr, prefix, key) {
   }, 0);
   return prefix + String(max + 1).padStart(3, '0');
 }
+
+/* ------------------------------------------------------------------
+   Snapshot merge for cross-machine sync via JSON backup files.
+   Two browsers can independently create the same ISS-001 / ACT-001, so
+   records are matched by a business fingerprint first, not by ID alone.
+   - Same record: keep the newer copy.
+   - Same ID but different record: renumber the incoming copy so nothing
+     is silently overwritten.
+   - KPI figures: keep local values, fill only fields left empty locally.
+   ------------------------------------------------------------------ */
+function mergeDB(local, incoming) {
+  const out = JSON.parse(JSON.stringify(local || {}));
+  const idKey = { issues: 'issueId', actions: 'actionId', decisions: 'decisionId' };
+  const prefix = { issues: 'ISS-', actions: 'ACT-', decisions: 'DEC-' };
+  const fingerprint = {
+    issues: r => [r.dateRaised || '', r.processEquipment || '', r.problemStatement || ''].join('\u0001'),
+    actions: r => [r.linkedIssueId || '', r.improvementAction || '', r.dueDate || ''].join('\u0001'),
+    decisions: r => [r.decisionTopic || '', r.dateRaised || ''].join('\u0001'),
+    reports: r => [r.date || '', r.reportingLead || '', r.activitiesObservations || ''].join('\u0001')
+  };
+  const stamp = r => String(r.lastUpdate || r.updated || r.date || r.dateRaised || '');
+  const renames = {};
+  const added = { issues: 0, actions: 0, decisions: 0, reports: 0 };
+  const imported = { issues: [], actions: [], decisions: [], reports: [] };
+
+  ['issues', 'actions', 'decisions', 'reports'].forEach(kind => {
+    if (!Array.isArray(out[kind])) out[kind] = [];
+    const rows = Array.isArray(incoming[kind]) ? incoming[kind] : [];
+    rows.forEach(raw => {
+      const row = JSON.parse(JSON.stringify(raw));
+      const fp = fingerprint[kind](row);
+      const twin = out[kind].find(x => fingerprint[kind](x) === fp);
+      if (twin) {
+        const key = idKey[kind];
+        if (key && row[key]) renames[String(row[key])] = twin[key];
+        if (stamp(row) > stamp(twin)) Object.assign(twin, row);
+        return;
+      }
+      const key = idKey[kind];
+      if (key && row[key]) {
+        const oldId = String(row[key]);
+        const clash = out[kind].find(x => String(x[key]) === oldId);
+        if (clash) {
+          const fresh = nextId(out[kind], prefix[kind], key);
+          renames[oldId] = fresh;
+          row[key] = fresh;
+        }
+      }
+      out[kind].push(row);
+      imported[kind].push(row);
+      added[kind]++;
+    });
+  });
+
+  // Repair cross-ledger references after ID renumbering.
+  const fixRef = v => {
+    if (v == null) return v;
+    const s = String(v);
+    if (renames[s]) return renames[s];
+    let changed = false;
+    const repaired = s.split(/([,\s\u3001]+)/).map(part => {
+      if (renames[part]) { changed = true; return renames[part]; }
+      return part;
+    }).join('');
+    return changed ? repaired : v;
+  };
+  // Only imported rows carry references to the incoming ID space; local rows
+  // must keep their original IDs untouched.
+  ['actions', 'decisions'].forEach(kind => {
+    imported[kind].forEach(r => { if (r.linkedIssueId) r.linkedIssueId = fixRef(r.linkedIssueId); });
+  });
+  imported.reports.forEach(r => { if (r.newIssueIds) r.newIssueIds = fixRef(r.newIssueIds); });
+
+  if (Array.isArray(incoming.kpis)) {
+    if (!Array.isArray(out.kpis)) out.kpis = [];
+    incoming.kpis.forEach(inc => {
+      const k = out.kpis.find(x => String(x.id) === String(inc.id));
+      if (!k) { out.kpis.push(inc); return; }
+      ['baseline', 'target', 'actual'].forEach(f => {
+        if ((k[f] == null || k[f] === '') && inc[f] != null && inc[f] !== '') k[f] = inc[f];
+      });
+    });
+  }
+  if (incoming.meta && incoming.meta.updated) {
+    out.meta = out.meta || {};
+    if (String(incoming.meta.updated) > String(out.meta.updated || '')) out.meta.updated = incoming.meta.updated;
+  }
+  return { db: out, added: added, renamed: Object.keys(renames).length };
+}
 function pillStatus(s) {
   const map = {
     'Open': 's-open', 'Analysis': 's-diag', 'Solution Proposed': 's-solution',
@@ -893,13 +982,13 @@ function renderData() {
     ['06_KPI Dashboard', isEn() ? 'Project KPI Dashboard (12 KPIs)' : '项目 KPI 看板（12 项）', 'KPI 看板']
   ];
   return `
-  <div class="page-head"><div><h1>数据管理</h1><p>单一数据源 · 所有模块共用同一份数据，修改后自动保存到本机浏览器</p></div></div>
+  <div class="page-head"><div><h1>数据管理</h1><p>${isEn() ? 'One shared dataset across all modules. Data is saved in this browser — use JSON export / merge to sync between computers.' : '单一数据源 · 所有模块共用同一份数据，保存在本机浏览器；跨电脑请通过导出 JSON 并合并导入同步'}</p></div></div>
   <div class="grid grid-2" style="margin-bottom:18px">
     <div class="card"><div class="card-head"><div><h3 class="card-title">数据导出与备份</h3><div class="card-sub">用于跨地同步、客户交付与归档</div></div></div><div class="card-body">
       <div class="rule-list">
         <div class="rule"><div class="rule-ic l">1</div><div><b>导出完整数据（JSON）</b><p>包含问题、行动、决策、日报、KPI，可用于另一台机器导入。</p></div></div>
         <div class="rule"><div class="rule-ic l">2</div><div><b>导出台账（CSV）</b><p>按工具包字段输出问题与行动台账，可直接用 Excel 打开。</p></div></div>
-        <div class="rule"><div class="rule-ic l">3</div><div><b>导入数据（JSON）</b><p>恢复备份或合并其他成员的数据快照。</p></div></div>
+        <div class="rule"><div class="rule-ic l">3</div><div><b>导入数据（JSON）</b><p>${isEn() ? 'Merge another member’s snapshot: duplicate records are de-duplicated and conflicting IDs are renumbered; cancel the prompt to restore a full backup.' : '合并其他成员的数据快照：自动去重、同编号不同内容时自动重编；若需整份恢复，在确认框选择取消。'}</p></div></div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px"><button class="btn btn-primary" id="btnExportJson">导出 JSON</button><button class="btn" id="btnExportCsv2">导出 CSV</button><button class="btn" id="btnImport">导入 JSON</button><button class="btn btn-danger" id="btnReset">清空全部数据</button></div>
       <input type="file" id="fileInput" accept=".json" class="hidden">
@@ -913,7 +1002,7 @@ function renderData() {
         <dt>KPI</dt><dd>${DB.kpis.length} 项</dd>
         <dt>更新时间</dt><dd>${esc(DB.meta.updated)}</dd>
       </dl>
-      <div class="callout warn" style="margin-top:14px">本系统为浏览器本地持久化原型。正式部署到团队共享环境时，应将存储层替换为服务端数据库，并配置角色权限、客户审批电子签名与证据文件库。</div>
+      <div class="callout warn" style="margin-top:14px">${isEn() ? 'Each computer keeps its own copy in the browser. To see teammates’ entries: have them export JSON, then import it here and choose Merge. For automatic real-time sharing, the storage layer must be moved to a server database with role permissions.' : '每台电脑的浏览器各自保存一份数据，不会自动同步。要看到同事录入的内容：请对方导出 JSON，你在此处导入并选择“合并”。若需多人实时自动共享，需把存储层改为服务端数据库并配置角色权限。'}</div>
     </div></div>
   </div>
   <div class="card"><div class="card-head"><div><h3 class="card-title">工具包 → 系统模块映射</h3><div class="card-sub">字段级继承，未丢失原模板口径</div></div></div>
@@ -1081,7 +1170,21 @@ document.addEventListener('change', (e) => {
       try {
         const data = JSON.parse(reader.result);
         if (!data.issues || !data.actions) throw new Error('格式不符');
-        DB = data; saveDB(); route(); toast('数据已导入');
+        const merge = confirm(isEn()
+          ? 'Merge this snapshot into the current dataset?\n\nOK    = Merge (keep both sides, recommended)\nCancel = Replace all local data with this file'
+          : '是否把这份数据合并到当前台账？\n\n确定 = 合并双方数据（推荐，不会覆盖别人的记录）\n取消 = 用该文件完全覆盖本机数据');
+        if (merge) {
+          const res = mergeDB(DB, data);
+          DB = res.db;
+          const n = Object.keys(res.added).reduce((s, k) => s + res.added[k], 0);
+          toast(isEn()
+            ? 'Merged: ' + n + ' new record(s)' + (res.renamed ? '; ' + res.renamed + ' ID conflict(s) renumbered' : '')
+            : '已合并：新增 ' + n + ' 条' + (res.renamed ? '，重编 ' + res.renamed + ' 个冲突编号' : ''));
+        } else {
+          DB = data;
+          toast('数据已导入');
+        }
+        saveDB(); route();
       } catch (err) { toast('导入失败：文件不是有效的系统备份'); }
     };
     reader.readAsText(f);
