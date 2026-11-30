@@ -279,6 +279,7 @@
   }
 
   async function init() {
+    if ((window.SYNC_MODE || 'supabase') === 'p2p') return;  // P2P owns the sync badge
     setStatus('busy');
     try {
       if (!api()) throw new Error('NO_API');

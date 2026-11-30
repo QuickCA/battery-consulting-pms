@@ -76,7 +76,11 @@ let DB = loadDB();
 function saveDB() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(DB)); }
   catch (e) { toast('本地存储不可用，本次修改仅在当前页面有效'); }
-  if (window.CloudSync && window.CloudSync.onLocalSave) window.CloudSync.onLocalSave();
+  if (window.SYNC_MODE === 'p2p') {
+    if (window.P2PSync && window.P2PSync.onLocalSave) window.P2PSync.onLocalSave();
+  } else if (window.CloudSync && window.CloudSync.onLocalSave) {
+    window.CloudSync.onLocalSave();
+  }
 }
 /* Bridge for the cloud sync layer (loaded after this file). The cloud layer
    uses these accessors so there is a single source of truth for DB. */
@@ -992,7 +996,7 @@ function renderData() {
     ['06_KPI Dashboard', isEn() ? 'Project KPI Dashboard (12 KPIs)' : '项目 KPI 看板（12 项）', 'KPI 看板']
   ];
   return `
-  <div class="page-head"><div><h1>数据管理</h1><p>${isEn() ? 'One shared dataset across all modules. Data is saved in this browser — use JSON export / merge to sync between computers.' : '单一数据源 · 所有模块共用同一份数据，保存在本机浏览器；跨电脑请通过导出 JSON 并合并导入同步'}</p></div></div>
+  <div class="page-head"><div><h1>数据管理</h1><p>${isEn() ? 'One shared dataset across all modules. Enable P2P sync below for realtime cross-computer sharing, or use JSON export / merge.' : '单一数据源 · 所有模块共用同一份数据。用下方 P2P 同步实现多电脑实时共享，或导出 JSON 合并导入'}</p></div></div>
   <div class="grid grid-2" style="margin-bottom:18px">
     <div class="card"><div class="card-head"><div><h3 class="card-title">数据导出与备份</h3><div class="card-sub">用于跨地同步、客户交付与归档</div></div></div><div class="card-body">
       <div class="rule-list">
@@ -1004,6 +1008,25 @@ function renderData() {
       <div class="callout" style="margin-top:12px">${isEn() ? 'Cloud sync badge in the top bar shows the live state. “Cloud synced” means every computer sees the same dataset; “Local only” means this domain is not authorized — use the WorkBuddy-hosted link or merge JSON files.' : '顶栏“同步状态”徽标显示实时状态：显示“云端已同步”时，各电脑看到的是同一份数据；显示“仅本机”时，请用 WorkBuddy 托管链接，或通过导入 JSON 合并。'}</div>
       <input type="file" id="fileInput" accept=".json" class="hidden">
     </div></div>
+    <div class="card" id="p2pCard"><div class="card-head"><div><h3 class="card-title">${isEn() ? 'Realtime Sync (P2P · no account)' : '实时同步（P2P · 免注册）'}</h3><div class="card-sub">${isEn() ? 'One computer stays online as host; others join with a code. Data flows directly between browsers.' : '一台电脑常开作为主机，其他电脑用连接码加入；数据在各浏览器之间直连传输，不经过任何服务器。'}</div></div></div><div class="card-body">
+      <div class="callout" style="margin-bottom:12px">${isEn()
+        ? '<b>Setup:</b> (1) On one always-on computer click “Become Host” and copy its code. (2) On every other computer enter that code and click “Join Host”. Changes then sync both ways within seconds.'
+        : '<b>用法：</b>① 在一台常开的电脑上点「成为主机」，复制连接码；② 其他电脑填入该连接码，点「加入主机」。之后各电脑的录入会在数秒内双向同步。'}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+        <button class="btn btn-primary" data-p2p="host">${isEn() ? 'Become Host' : '成为主机'}</button>
+        <input id="p2pTargetInput" class="p2p-input" placeholder="${isEn() ? 'Enter host code (pms-XXXXXX)' : '输入主机连接码（pms-XXXXXX）'}" style="flex:1;min-width:200px">
+        <button class="btn" data-p2p="client">${isEn() ? 'Join Host' : '加入主机'}</button>
+        <button class="btn btn-danger" data-p2p="disconnect">${isEn() ? 'Disconnect' : '断开'}</button>
+      </div>
+      <dl class="detail-grid">
+        <dt>${isEn() ? 'Status' : '当前状态'}</dt><dd id="p2pState">${isEn() ? 'Not enabled' : '未启用'}</dd>
+        <dt>${isEn() ? 'My host code' : '我的主机连接码'}</dt><dd><span id="p2pHostId" class="idcell">-</span> <button class="btn btn-sm" data-p2p="copy">${isEn() ? 'Copy' : '复制'}</button> <button class="btn btn-sm" data-p2p="reset">${isEn() ? 'Reset' : '重置'}</button></dd>
+        <dt>${isEn() ? 'Connected computers' : '已连接电脑数'}</dt><dd id="p2pConnCount">0</dd>
+      </dl>
+      <div class="callout warn" style="margin-top:12px">${isEn()
+        ? 'The host browser must stay open; when it closes, others keep local data and auto-reconnect when it returns. Avoid using the same code on two hosts.'
+        : '主机浏览器需保持打开；主机关闭后，其他电脑数据仍存本机，并在主机恢复后自动重连。请勿让两台电脑使用同一个连接码作为主机。'}</div>
+    </div></div>
     <div class="card"><div class="card-head"><div><h3 class="card-title">当前数据规模</h3></div></div><div class="card-body">
       <dl class="detail-grid">
         <dt>问题 Issues</dt><dd>${DB.issues.length} 条</dd>
@@ -1013,7 +1036,7 @@ function renderData() {
         <dt>KPI</dt><dd>${DB.kpis.length} 项</dd>
         <dt>更新时间</dt><dd>${esc(DB.meta.updated)}</dd>
       </dl>
-      <div class="callout warn" style="margin-top:14px">${isEn() ? 'Each computer keeps its own copy in the browser. To see teammates’ entries: have them export JSON, then import it here and choose Merge. For automatic real-time sharing, the storage layer must be moved to a server database with role permissions.' : '每台电脑的浏览器各自保存一份数据，不会自动同步。要看到同事录入的内容：请对方导出 JSON，你在此处导入并选择“合并”。若需多人实时自动共享，需把存储层改为服务端数据库并配置角色权限。'}</div>
+      <div class="callout warn" style="margin-top:14px">${isEn() ? 'Each computer also keeps a local copy. Use the P2P card above for realtime sharing, or exchange JSON files as a backup path.' : '每台电脑同时保留一份本地副本。实时共享请用上方 P2P 卡片；也可导出/合并 JSON 作为备用方式。'}</div>
     </div></div>
   </div>
   <div class="card"><div class="card-head"><div><h3 class="card-title">工具包 → 系统模块映射</h3><div class="card-sub">字段级继承，未丢失原模板口径</div></div></div>
@@ -1161,7 +1184,10 @@ document.addEventListener('click', (e) => {
   if (imp) { $('#fileInput').click(); return; }
   const syncNow = e.target.closest('#btnSyncNow');
   if (syncNow) {
-    if (!window.CloudSync || !window.CloudSync.status().enabled) {
+    if (window.SYNC_MODE === 'p2p') {
+      if (window.P2PSync && window.P2PSync.broadcast()) toast(isEn() ? 'Synced to peers' : '已同步到其他电脑');
+      else toast(isEn() ? 'No peer connected' : '没有已连接的电脑');
+    } else if (!window.CloudSync || !window.CloudSync.status().enabled) {
       toast(isEn() ? 'Cloud sync is unavailable on this domain' : '当前域名未启用云端同步');
     } else {
       window.CloudSync.push(0);
