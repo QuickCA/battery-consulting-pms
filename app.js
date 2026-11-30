@@ -76,7 +76,7 @@ let DB = loadDB();
 function saveDB() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(DB)); }
   catch (e) { toast('本地存储不可用，本次修改仅在当前页面有效'); }
-  if (window.CloudSync && window.CloudSync.onLocalSave) window.CloudSync.onLocalSave();
+  if (window.MqttSync && window.MqttSync.onLocalSave) window.MqttSync.onLocalSave();
 }
 /* Bridge for the cloud sync layer (loaded after this file). The cloud layer
    uses these accessors so there is a single source of truth for DB. */
@@ -1171,10 +1171,10 @@ document.addEventListener('click', (e) => {
   if (imp) { $('#fileInput').click(); return; }
   const syncNow = e.target.closest('#btnSyncNow');
   if (syncNow) {
-    if (!window.CloudSync || !window.CloudSync.status().enabled) {
+    if (!window.MqttSync || !window.MqttSync.status().enabled) {
       toast(isEn() ? 'Auto sync is temporarily unavailable; local edits are kept' : '自动同步暂时不可用，本机录入已保留');
     } else {
-      window.CloudSync.push(0);
+      window.MqttSync.push();
       toast(isEn() ? 'Syncing…' : '正在同步…');
     }
     return;

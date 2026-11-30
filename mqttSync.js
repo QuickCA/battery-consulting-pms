@@ -1,0 +1,184 @@
+/* ============================================================
+   MQTT Sync — one shared dataset for every computer, no account
+   ------------------------------------------------------------
+   Uses a public MQTT broker with a RETAINED message as the shared
+   "cloud" snapshot. Every browser:
+     - connects, subscribes, and immediately receives the retained
+       snapshot (so a fresh computer sees existing data),
+     - merges local + remote records (no silent overwrite),
+     - publishes the merged snapshot (retained) after each local save,
+     - receives other computers' updates in real time.
+   localStorage stays as an offline cache. No server, no signup.
+   ============================================================ */
+(function () {
+  'use strict';
+
+  var BROKER = 'wss://broker.hivemq.com:8884/mqtt';
+  var TOPIC = 'battery-pms/shared/v1';   /* all teams on the same link share this topic */
+  var PUSH_DEBOUNCE_MS = 600;
+  var client = null;
+  var connected = false;
+  var applying = false;
+  var pushTimer = null;
+  var lastSync = '';
+  var lastError = '';
+  var currentMode = 'local';
+  var pendingPush = false;
+  var instanceId = 'pms-' + Math.random().toString(36).slice(2, 10);
+
+  function api() { return window.__PMS_API__; }
+  function en() { try { return !!(window.I18N && window.I18N.lang === 'en'); } catch (e) { return false; } }
+  function mqttLib() { return window.mqtt; }
+
+  function setStatus(mode, msg) {
+    if (msg) lastError = String(msg);
+    currentMode = mode;
+    var el = document.getElementById('syncBadge');
+    if (!el) return;
+    var label, cls, title;
+    if (mode === 'ok') {
+      label = en() ? 'Auto-synced' : '自动同步';
+      cls = 'sync-ok';
+      title = (en() ? 'All computers share the same data. Last sync: ' : '各电脑数据一致。最近同步：') + (lastSync || '-');
+    } else if (mode === 'busy') {
+      label = en() ? 'Connecting…' : '连接中…';
+      cls = 'sync-busy';
+      title = label;
+    } else if (mode === 'error') {
+      label = en() ? 'Sync paused' : '同步暂停';
+      cls = 'sync-error';
+      title = lastError || label;
+    } else {
+      label = en() ? 'Local cache' : '本地缓存';
+      cls = 'sync-local';
+      title = lastError || (en()
+        ? 'Sharing is temporarily unavailable. Local edits are kept and will sync when the connection returns.'
+        : '共享暂时不可用；本机录入会保留，恢复后自动同步');
+    }
+    el.textContent = label;
+    el.className = 'sync-badge ' + cls;
+    el.title = title;
+  }
+
+  function hasContent(d) {
+    if (!d || typeof d !== 'object') return false;
+    return !!((d.issues || []).length || (d.actions || []).length ||
+      (d.decisions || []).length || (d.reports || []).length);
+  }
+
+  function publish() {
+    if (!client || !connected) { pendingPush = true; return; }
+    var a = api();
+    if (!a) return;
+    var payload = JSON.stringify({ v: 1, by: instanceId, t: Date.now(), data: a.getDB() });
+    client.publish(TOPIC, payload, { qos: 1, retain: true }, function (err) {
+      if (err) { setStatus('error', (err && err.message) || 'PUBLISH_FAILED'); return; }
+      lastSync = new Date().toLocaleString();
+      lastError = '';
+      setStatus('ok');
+    });
+  }
+
+  function onLocalSave() {
+    if (applying || !connected) { pendingPush = true; return; }
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(publish, PUSH_DEBOUNCE_MS);
+  }
+
+  function handleMessage(payload) {
+    var msg;
+    try { msg = JSON.parse(payload); } catch (e) { return; }
+    if (!payload || !payload.length) return;                   /* cleared retained message */
+    if (!msg || msg.by === instanceId || !msg.data || typeof msg.data !== 'object') return;
+    var d = msg.data;
+    if (!Array.isArray(d.issues) || !Array.isArray(d.actions) ||
+        !Array.isArray(d.decisions) || !Array.isArray(d.reports)) return;  /* validate shape */
+    applying = true;
+    try {
+      var a = api();
+      if (!a) return;
+      var local = a.getDB();
+      var merged = a.merge(local, d);
+      a.setDB(merged);
+      a.saveLocal();
+      try { a.route(); } catch (e) { /* render error must not block sync state */ }
+      lastSync = new Date().toLocaleString();
+      lastError = '';
+      setStatus('ok');
+      if (typeof toast === 'function') toast(en() ? 'Updated from another computer' : '已同步其他电脑的更新');
+    } catch (e) {
+      setStatus('error', (e && e.message) || 'MERGE_FAILED');
+    } finally {
+      applying = false;
+    }
+    /* Re-publish merged snapshot so late joiners get the combined data. */
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(publish, PUSH_DEBOUNCE_MS);
+  }
+
+  function init() {
+    setStatus('busy');
+    var MQTT = mqttLib();
+    if (!MQTT || typeof MQTT.connect !== 'function') {
+      connected = false;
+      setStatus('local', 'MQTT_LIB_NOT_LOADED');
+      return;
+    }
+    try {
+      client = MQTT.connect(BROKER, {
+        clientId: instanceId,
+        clean: true,
+        keepalive: 30,
+        reconnectPeriod: 3000,
+        connectTimeout: 20000
+      });
+    } catch (e) {
+      connected = false;
+      setStatus('local', (e && e.message) || 'MQTT_CONNECT_FAILED');
+      return;
+    }
+
+    client.on('connect', function () {
+      connected = true;
+      client.subscribe(TOPIC, { qos: 1 }, function (err) {
+        if (err) { setStatus('error', (err && err.message) || 'SUBSCRIBE_FAILED'); return; }
+        /* If we have local data, seed the shared snapshot after subscription. */
+        var a = api();
+        if (a && hasContent(a.getDB())) {
+          clearTimeout(pushTimer);
+          pushTimer = setTimeout(publish, PUSH_DEBOUNCE_MS);
+        } else {
+          setStatus('ok');   /* retained snapshot will arrive via message */
+        }
+      });
+    });
+
+    client.on('message', function (topic, payload) {
+      if (topic !== TOPIC) return;
+      handleMessage(payload.toString());
+    });
+
+    client.on('reconnect', function () { setStatus('busy'); });
+    client.on('close', function () { connected = false; if (currentMode !== 'local') setStatus('local', 'LINK_CLOSED'); });
+    client.on('offline', function () { connected = false; setStatus('local', 'OFFLINE'); });
+    client.on('error', function (e) {
+      connected = false;
+      setStatus('local', (e && e.message) || 'MQTT_ERROR');
+    });
+  }
+
+  window.MqttSync = {
+    init: init,
+    onLocalSave: onLocalSave,
+    push: function () { publish(); },
+    status: function () {
+      return {
+        enabled: connected, seenRev: 0, lastSync: lastSync,
+        lastError: lastError, mode: currentMode
+      };
+    }
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
