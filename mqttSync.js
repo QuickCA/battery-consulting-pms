@@ -25,10 +25,42 @@
   var currentMode = 'local';
   var pendingPush = false;
   var instanceId = 'pms-' + Math.random().toString(36).slice(2, 10);
+  var lastToastAt = 0;
+  var lastPublished = '';
 
   function api() { return window.__PMS_API__; }
   function en() { try { return !!(window.I18N && window.I18N.lang === 'en'); } catch (e) { return false; } }
   function mqttLib() { return window.mqtt; }
+
+  /* Stable fingerprint with sorted keys: lets us detect "nothing actually
+     changed" and stop the echo loop between two browsers. */
+  function canon(o) {
+    if (Array.isArray(o)) return '[' + o.map(canon).join(',') + ']';
+    if (o && typeof o === 'object') {
+      return '{' + Object.keys(o).sort().map(function (k) {
+        return JSON.stringify(k) + ':' + canon(o[k]);
+      }).join(',') + '}';
+    }
+    return JSON.stringify(o) === undefined ? 'null' : JSON.stringify(o);
+  }
+
+  /* Never re-render while the user is typing — otherwise the active input
+     is destroyed mid-entry and new records cannot be entered. */
+  function safeRoute() {
+    var el = document.activeElement;
+    var tag = el && el.tagName;
+    if ((tag === 'INPUT' || tag === 'TEXTAREA' || (el && el.isContentEditable)) &&
+        String(el.value || '').trim()) return false;
+    try { api().route(); } catch (e) {}
+    return true;
+  }
+
+  function notifyUpdate() {
+    var now = Date.now();
+    if (now - lastToastAt < 4000) return;      /* throttle repeated toasts */
+    lastToastAt = now;
+    if (typeof toast === 'function') toast(en() ? 'Updated from another computer' : '已同步其他电脑的更新');
+  }
 
   function setStatus(mode, msg) {
     if (msg) lastError = String(msg);
@@ -71,6 +103,7 @@
     var a = api();
     if (!a) return;
     var payload = JSON.stringify({ v: 1, by: instanceId, t: Date.now(), data: a.getDB() });
+    lastPublished = canon(a.getDB());
     client.publish(TOPIC, payload, { qos: 1, retain: true }, function (err) {
       if (err) { setStatus('error', (err && err.message) || 'PUBLISH_FAILED'); return; }
       lastSync = new Date().toLocaleString();
@@ -93,27 +126,39 @@
     var d = msg.data;
     if (!Array.isArray(d.issues) || !Array.isArray(d.actions) ||
         !Array.isArray(d.decisions) || !Array.isArray(d.reports)) return;  /* validate shape */
+    var a = api();
+    if (!a) return;
+    var local = a.getDB();
+    var merged = a.merge(local, d);
+
+    /* If merging brings nothing new, do nothing at all — no re-render, no
+       toast, no re-publish. This is what breaks the two-browser echo loop. */
+    if (canon(merged) === canon(local)) {
+      lastSync = new Date().toLocaleString();
+      setStatus('ok');
+      return;
+    }
+
     applying = true;
     try {
-      var a = api();
-      if (!a) return;
-      var local = a.getDB();
-      var merged = a.merge(local, d);
       a.setDB(merged);
       a.saveLocal();
-      try { a.route(); } catch (e) { /* render error must not block sync state */ }
+      safeRoute();
       lastSync = new Date().toLocaleString();
       lastError = '';
       setStatus('ok');
-      if (typeof toast === 'function') toast(en() ? 'Updated from another computer' : '已同步其他电脑的更新');
+      notifyUpdate();
     } catch (e) {
       setStatus('error', (e && e.message) || 'MERGE_FAILED');
     } finally {
       applying = false;
     }
-    /* Re-publish merged snapshot so late joiners get the combined data. */
+    /* Re-publish once so the merged result reaches the other browser and
+       late joiners. The fingerprint guard above stops it bouncing back. */
     clearTimeout(pushTimer);
-    pushTimer = setTimeout(publish, PUSH_DEBOUNCE_MS);
+    pushTimer = setTimeout(function () {
+      if (api() && canon(api().getDB()) === canon(merged)) publish();
+    }, PUSH_DEBOUNCE_MS);
   }
 
   function init() {
@@ -142,11 +187,15 @@
       connected = true;
       client.subscribe(TOPIC, { qos: 1 }, function (err) {
         if (err) { setStatus('error', (err && err.message) || 'SUBSCRIBE_FAILED'); return; }
-        /* If we have local data, seed the shared snapshot after subscription. */
+        /* If we have local data, seed the shared snapshot after subscription.
+           Wait briefly so a retained message can arrive first and be merged;
+           only publish if our data still differs from what we last sent. */
         var a = api();
         if (a && hasContent(a.getDB())) {
           clearTimeout(pushTimer);
-          pushTimer = setTimeout(publish, PUSH_DEBOUNCE_MS);
+          pushTimer = setTimeout(function () {
+            if (a && canon(a.getDB()) !== lastPublished) publish();
+          }, PUSH_DEBOUNCE_MS + 400);
         } else {
           setStatus('ok');   /* retained snapshot will arrive via message */
         }
