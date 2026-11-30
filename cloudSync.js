@@ -79,11 +79,32 @@
   }
 
   /* ---------------- status badge ---------------- */
+  function sdkLoaded() {
+    return !!(window.WorkBuddyCloud && typeof window.WorkBuddyCloud.createWorkBuddyCloud === 'function');
+  }
+
+  function diagnoseText() {
+    var e = lastError || '-';
+    if (!sdkLoaded()) e = 'SDK_NOT_LOADED (同步组件未加载)';
+    return (en()
+      ? 'Sync diagnostics\nComponent: ' + (sdkLoaded() ? 'loaded' : 'MISSING') +
+        '\nCloud enabled: ' + enabled + '\nMode: ' + currentMode +
+        '\nLast sync: ' + (lastSync || '-') + '\nError: ' + e
+      : '同步诊断\n同步组件：' + (sdkLoaded() ? '已加载' : '未加载') +
+        '\n云端连接：' + enabled + '\n当前状态：' + currentMode +
+        '\n最近同步：' + (lastSync || '-') + '\n错误：' + e);
+  }
+
   function setStatus(mode, msg) {
     if (msg) lastError = String(msg);
     currentMode = mode;
     var el = document.getElementById('syncBadge');
     if (!el) return;
+    if (!el.__diagBound) {
+      el.__diagBound = true;
+      el.style.cursor = 'pointer';
+      el.addEventListener('click', function () { alert(diagnoseText()); });
+    }
     var label, cls, title;
     if (mode === 'ok') {
       label = en() ? 'Auto-synced' : '自动同步';
@@ -215,8 +236,12 @@
     onLocalSave: onLocalSave,
     push: push,
     pull: fetchRemote,
+    diagnose: diagnoseText,
     status: function () {
-      return { enabled: enabled, seenRev: seenRev, lastSync: lastSync, lastError: lastError };
+      return {
+        enabled: enabled, seenRev: seenRev, lastSync: lastSync,
+        lastError: lastError, sdkLoaded: sdkLoaded(), mode: currentMode
+      };
     }
   };
 
