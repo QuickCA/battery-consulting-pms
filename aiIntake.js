@@ -10,14 +10,14 @@
 (function () {
   'use strict';
 
-  /* publicConfig from workbuddy_cloud_service activate — safe to ship in a
-     static front end: publishableKey identifies the app and carries no
-     permissions; the server enforces an exact Origin match. */
-  var CLOUD_CONFIG = {
-    endpoint: 'https://battery-consulting-pms.app.workbuddy.host',
-    oauthRelayBaseUrl: 'https://www.workbuddy.cn/v2/as/genie-baas/oauth',
-    publishableKey: 'wbpk_2Mao2qvzeFC8nrTzOpeMoa_jMmVGyvUOn6sKutp7vbOLns7bRjlpQxC'
-  };
+  /* publicConfig is supplied by config.js (values returned by the cloud
+     service lifecycle). publishableKey identifies the app only; the server
+     enforces an exact Origin match. */
+  function cloudConfig() {
+    var cfg = window.WORKBUDDY_CLOUD_CONFIG || {};
+    if (!cfg.endpoint || !cfg.publishableKey) throw new Error('CLOUD_CONFIG_MISSING');
+    return cfg;
+  }
 
   /* Built-in keyless free model: Pollinations anonymous tier (GPT-6 Luna).
      No API key, CORS-enabled, works directly from GitHub Pages. */
@@ -42,10 +42,11 @@
     if (!SDK || typeof SDK.createWorkBuddyCloud !== 'function') {
       throw new Error('SDK_NOT_LOADED');
     }
+    var cfg = cloudConfig();
     cloud = SDK.createWorkBuddyCloud({
-      endpoint: CLOUD_CONFIG.endpoint,
-      oauthRelayBaseUrl: CLOUD_CONFIG.oauthRelayBaseUrl,
-      publishableKey: CLOUD_CONFIG.publishableKey
+      endpoint: cfg.endpoint,
+      oauthRelayBaseUrl: cfg.oauthRelayBaseUrl,
+      publishableKey: cfg.publishableKey
     });
     return cloud;
   }
