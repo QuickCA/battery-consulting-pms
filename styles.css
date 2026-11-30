@@ -105,6 +105,12 @@ button { cursor: pointer; }
 .top-search input:focus { border-color: var(--primary); background: #fff; box-shadow: 0 0 0 3px var(--primary-soft); }
 .top-search svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 15px; height: 15px; color: var(--muted); }
 .top-date { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.sync-badge { display:inline-flex; align-items:center; gap:5px; padding:5px 9px; border-radius:999px; font-size:11px; font-weight:600; white-space:nowrap; cursor:default; border:1px solid transparent; }
+.sync-badge::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor; }
+.sync-badge.sync-ok { color:#0f7a4d; background:#e8f7ef; border-color:#bfe6d2; }
+.sync-badge.sync-busy { color:#8a6200; background:#fff6df; border-color:#f0dc9a; }
+.sync-badge.sync-error { color:#b3261e; background:#fdecea; border-color:#f4c7c3; }
+.sync-badge.sync-local { color:#5b6472; background:#eef0f4; border-color:#d9dde4; }
 .content { padding: 26px 28px 48px; flex: 1; }
 .page-head { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 22px; }
 .page-head h1 { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -.2px; }

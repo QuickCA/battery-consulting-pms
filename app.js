@@ -76,7 +76,17 @@ let DB = loadDB();
 function saveDB() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(DB)); }
   catch (e) { toast('本地存储不可用，本次修改仅在当前页面有效'); }
+  if (window.CloudSync && window.CloudSync.onLocalSave) window.CloudSync.onLocalSave();
 }
+/* Bridge for the cloud sync layer (loaded after this file). The cloud layer
+   uses these accessors so there is a single source of truth for DB. */
+window.__PMS_API__ = {
+  getDB: () => DB,
+  setDB: (v) => { DB = v; },
+  saveLocal: () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(DB)); } catch (e) {} },
+  route: () => route(),
+  merge: (local, incoming) => mergeDB(local, incoming).db
+};
 
 /* ---------------- helpers ---------------- */
 const $ = (sel) => document.querySelector(sel);
@@ -990,7 +1000,8 @@ function renderData() {
         <div class="rule"><div class="rule-ic l">2</div><div><b>导出台账（CSV）</b><p>按工具包字段输出问题与行动台账，可直接用 Excel 打开。</p></div></div>
         <div class="rule"><div class="rule-ic l">3</div><div><b>导入数据（JSON）</b><p>${isEn() ? 'Merge another member’s snapshot: duplicate records are de-duplicated and conflicting IDs are renumbered; cancel the prompt to restore a full backup.' : '合并其他成员的数据快照：自动去重、同编号不同内容时自动重编；若需整份恢复，在确认框选择取消。'}</p></div></div>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px"><button class="btn btn-primary" id="btnExportJson">导出 JSON</button><button class="btn" id="btnExportCsv2">导出 CSV</button><button class="btn" id="btnImport">导入 JSON</button><button class="btn btn-danger" id="btnReset">清空全部数据</button></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px"><button class="btn btn-primary" id="btnExportJson">导出 JSON</button><button class="btn" id="btnExportCsv2">导出 CSV</button><button class="btn" id="btnImport">导入 JSON</button><button class="btn" id="btnSyncNow">立即同步云端</button><button class="btn btn-danger" id="btnReset">清空全部数据</button></div>
+      <div class="callout" style="margin-top:12px">${isEn() ? 'Cloud sync badge in the top bar shows the live state. “Cloud synced” means every computer sees the same dataset; “Local only” means this domain is not authorized — use the WorkBuddy-hosted link or merge JSON files.' : '顶栏“同步状态”徽标显示实时状态：显示“云端已同步”时，各电脑看到的是同一份数据；显示“仅本机”时，请用 WorkBuddy 托管链接，或通过导入 JSON 合并。'}</div>
       <input type="file" id="fileInput" accept=".json" class="hidden">
     </div></div>
     <div class="card"><div class="card-head"><div><h3 class="card-title">当前数据规模</h3></div></div><div class="card-body">
@@ -1148,6 +1159,16 @@ document.addEventListener('click', (e) => {
   if (expC) { exportCSV(); return; }
   const imp = e.target.closest('#btnImport');
   if (imp) { $('#fileInput').click(); return; }
+  const syncNow = e.target.closest('#btnSyncNow');
+  if (syncNow) {
+    if (!window.CloudSync || !window.CloudSync.status().enabled) {
+      toast(isEn() ? 'Cloud sync is unavailable on this domain' : '当前域名未启用云端同步');
+    } else {
+      window.CloudSync.push(0);
+      toast(isEn() ? 'Syncing with cloud…' : '正在与云端同步…');
+    }
+    return;
+  }
   const rst = e.target.closest('#btnReset');
   if (rst) { if (confirm('确认清空全部数据？问题、行动、决策、日报与 KPI 数值将被删除，且不可撤销。')) { DB = seedDB(); saveDB(); route(); toast('已清空'); } return; }
   const pr = e.target.closest('#btnPrint');
