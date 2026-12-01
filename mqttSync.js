@@ -1,29 +1,32 @@
 /* ============================================================
-   MQTT Sync — one shared dataset for every computer, no account
+   MQTT Sync — shared dataset for every computer, no account
    ------------------------------------------------------------
-   Uses a public MQTT broker with a RETAINED message as the shared
-   "cloud" snapshot. Every browser:
-     - connects, subscribes, and immediately receives the retained
-       snapshot (so a fresh computer sees existing data),
-     - merges local + remote records (no silent overwrite),
-     - publishes the merged snapshot (retained) after each local save,
-     - receives other computers' updates in real time.
-   localStorage stays as an offline cache. No server, no signup.
+   Revision 3 sync model:
+     - one shared MQTT topic, retained snapshot for late joiners;
+     - every record has a Lamport revision {s,w};
+     - deletes are tombstones, never plain removals;
+     - merge keeps the highest revision per ID, so a stale computer
+       cannot resurrect a deleted record;
+     - any local change is published immediately and every other
+       computer re-renders without a manual refresh.
+   localStorage remains an offline cache.
    ============================================================ */
 (function () {
   'use strict';
 
-  /* Public MQTT brokers: domestic node first (reachable from CN networks),
-     overseas node as a fallback. No account, no server of our own. */
   var BROKERS = [
     'wss://broker-cn.emqx.io:8084/mqtt',
     'wss://broker.hivemq.com:8884/mqtt'
   ];
+  var TOPIC = 'battery-pms/shared/v3';
+  var LEGACY_TOPICS = ['battery-pms/shared/v1', 'battery-pms/shared/v2'];
+  var PUSH_DEBOUNCE_MS = 350;
+  var INITIAL_WAIT_MS = 1600;
+
   var brokerIndex = 0;
   var everConnected = false;
   var switchTimer = null;
-  var TOPIC = 'battery-pms/shared/v1';   /* all teams on the same link share this topic */
-  var PUSH_DEBOUNCE_MS = 600;
+  var initialTimer = null;
   var client = null;
   var connected = false;
   var applying = false;
@@ -32,19 +35,17 @@
   var lastError = '';
   var currentMode = 'local';
   var pendingPush = false;
-  var instanceId = 'pms-' + Math.random().toString(36).slice(2, 10);
   var lastToastAt = 0;
-  var lastPublished = '';
-  var receivedRemote = false;
-  var legacyMigrated = false;
-  var pendingRender = false;   /* remote data arrived while typing — render later */
+  var legacyCleared = false;
+  var pendingRender = false;
+  /* Unique per page instance: prevents a browser from ignoring its own
+     echoed MQTT message when several tabs are open on one computer. */
+  var instanceId = 'tab-' + Math.random().toString(36).slice(2, 10);
 
   function api() { return window.__PMS_API__; }
   function en() { try { return !!(window.I18N && window.I18N.lang === 'en'); } catch (e) { return false; } }
   function mqttLib() { return window.mqtt; }
 
-  /* Stable fingerprint with sorted keys: lets us detect "nothing actually
-     changed" and stop the echo loop between two browsers. */
   function canon(o) {
     if (Array.isArray(o)) return '[' + o.map(canon).join(',') + ']';
     if (o && typeof o === 'object') {
@@ -55,22 +56,22 @@
     return JSON.stringify(o) === undefined ? 'null' : JSON.stringify(o);
   }
 
-  /* Re-render on remote updates, but never destroy an input the user is
-     actively typing into. Defer the render until the field is cleared or
-     loses focus — via the flush listener below — so no update is lost. */
+  /* Remote data may arrive while somebody is typing. Update the data and
+     badges immediately; re-render the page only after the field is blurred
+     or cleared, so the in-progress input is never destroyed. */
   function safeRoute() {
+    var a = api();
+    if (a && a.refreshBadges) { try { a.refreshBadges(); } catch (e) {} }
     var el = document.activeElement;
     var tag = el && el.tagName;
     var typing = (tag === 'INPUT' || tag === 'TEXTAREA' || (el && el.isContentEditable)) &&
-        String(el.value || '').trim().length > 0;
+      String(el.value || '').trim().length > 0;
     if (typing) { pendingRender = true; return false; }
     pendingRender = false;
-    try { api().route(); } catch (e) {}
+    try { if (a) a.route(); } catch (e) {}
     return true;
   }
 
-  /* Flush deferred renders: when focus leaves an input (or the user clears
-     it), immediately show any remote updates that arrived meanwhile. */
   function installFlush() {
     document.addEventListener('focusout', function () {
       if (!pendingRender) return;
@@ -89,7 +90,7 @@
 
   function notifyUpdate() {
     var now = Date.now();
-    if (now - lastToastAt < 4000) return;      /* throttle repeated toasts */
+    if (now - lastToastAt < 4000) return;
     lastToastAt = now;
     if (typeof toast === 'function') toast(en() ? 'Updated from another computer' : '已同步其他电脑的更新');
   }
@@ -97,7 +98,7 @@
   function diagTail() {
     var a = api();
     var local = a ? a.getDB().issues.length : 0;
-    return (en() ? '\nNode: ' : '\n节点：') + BROKERS[brokerIndex] +
+    return (en() ? '\nTopic: ' : '\n主题：') + TOPIC +
       (en() ? '\nLocal issues: ' : '\n本机问题数：') + local +
       (en() ? '\nBuild: ' : '\n版本：') + (window.APP_VERSION || '?') +
       (lastError ? (en() ? '\nError: ' : '\n错误：') + lastError : '');
@@ -110,9 +111,9 @@
     if (!el) return;
     var label, cls, title;
     if (mode === 'ok') {
-      label = en() ? 'Auto-synced' : '自动同步';
+      label = en() ? 'Live sync' : '实时同步';
       cls = 'sync-ok';
-      title = (en() ? 'All computers share the same data. Last sync: ' : '各电脑数据一致。最近同步：') + (lastSync || '-');
+      title = (en() ? 'Changes on any computer appear here automatically. Last sync: ' : '任何电脑的改动都会自动出现在这里。最近同步：') + (lastSync || '-');
     } else if (mode === 'busy') {
       label = en() ? 'Connecting…' : '连接中…';
       cls = 'sync-busy';
@@ -133,119 +134,91 @@
     el.title = title + diagTail();
   }
 
-  function hasContent(d) {
-    if (!d || typeof d !== 'object') return false;
-    return !!((d.issues || []).length || (d.actions || []).length ||
-      (d.decisions || []).length || (d.reports || []).length);
+  function schedulePush(delay) {
+    if (!connected) { pendingPush = true; return; }
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(publish, delay == null ? PUSH_DEBOUNCE_MS : delay);
   }
 
   function publish() {
     if (!client || !connected) { pendingPush = true; return; }
     var a = api();
     if (!a) return;
-    var payload = JSON.stringify({ v: 1, by: instanceId, t: Date.now(), data: a.getDB() });
-    lastPublished = canon(a.getDB());
+    var data = a.getDB();
+    var payload = JSON.stringify({
+      v: 3,
+      by: instanceId,
+      seq: a.seq ? a.seq() : 0,
+      t: Date.now(),
+      data: data
+    });
     client.publish(TOPIC, payload, { qos: 1, retain: true }, function (err) {
       if (err) { setStatus('error', (err && err.message) || 'PUBLISH_FAILED'); return; }
       lastSync = new Date().toLocaleString();
       lastError = '';
+      pendingPush = false;
       setStatus('ok');
     });
   }
 
   function onLocalSave() {
-    if (applying || !connected) { pendingPush = true; return; }
-    clearTimeout(pushTimer);
-    pushTimer = setTimeout(publish, PUSH_DEBOUNCE_MS);
+    if (applying) return;
+    schedulePush();
   }
 
-  function handleMessage(payload) {
-    var msg;
-    try { msg = JSON.parse(payload); } catch (e) { return; }
-    if (!payload || !payload.length) return;                   /* cleared retained message */
-    if (!msg || msg.by === instanceId || !msg.data || typeof msg.data !== 'object') return;
-    var d = msg.data;
-    if (!Array.isArray(d.issues) || !Array.isArray(d.actions) ||
-        !Array.isArray(d.decisions) || !Array.isArray(d.reports)) return;  /* validate shape */
-    receivedRemote = true;
-    var a = api();
-    if (!a) return;
+  function applySnapshot(a, db, announce) {
     var local = a.getDB();
-    var merged = a.mergeSync(local, d);
-
-    /* If merging brings nothing new, do nothing at all — no re-render, no
-       toast, no re-publish. This is what breaks the two-browser echo loop. */
-    if (canon(merged) === canon(local)) {
-      lastSync = new Date().toLocaleString();
-      setStatus('ok');
-      return;
-    }
-
+    if (canon(db) === canon(local)) return false;
     applying = true;
     try {
-      a.setDB(merged);
-      a.saveLocal();
+      a.applyRemote(db);
       safeRoute();
       lastSync = new Date().toLocaleString();
       lastError = '';
       setStatus('ok');
-      notifyUpdate();
+      if (announce) notifyUpdate();
     } catch (e) {
-      setStatus('error', (e && e.message) || 'MERGE_FAILED');
+      setStatus('error', (e && e.message) || 'APPLY_FAILED');
+      return false;
     } finally {
       applying = false;
     }
-    /* Re-publish once so the merged result reaches the other browser and
-       late joiners. The fingerprint guard above stops it bouncing back. */
-    clearTimeout(pushTimer);
-    pushTimer = setTimeout(function () {
-      if (api() && canon(api().getDB()) === canon(merged)) publish();
-    }, PUSH_DEBOUNCE_MS);
+    return true;
   }
 
-  /* One-time migration: computers still running the old build published to
-     the legacy broker. Pull that snapshot in once so their records are not
-     stranded when the fleet moves to the domestic node. */
-  function migrateLegacy() {
-    var MQTT = mqttLib();
-    if (!MQTT || typeof MQTT.connect !== 'function') return;
-    var legacy = BROKERS[BROKERS.length - 1];
-    var mc;
-    try {
-      mc = MQTT.connect(legacy, {
-        clientId: 'legacy-' + instanceId,
-        clean: true, reconnectPeriod: 0, connectTimeout: 8000
-      });
-    } catch (e) { return; }
-    var done = false;
-    var finish = function () {
-      if (done) return;
-      done = true;
-      try { mc.end(true); } catch (e) {}
-    };
-    mc.on('message', function (t, payload) {
-      var s = payload.toString();
-      if (!s) { finish(); return; }
-      try {
-        var j = JSON.parse(s), d = j && j.data;
-        if (!d || !Array.isArray(d.issues)) { finish(); return; }
-        var a = api();
-        if (!a) { finish(); return; }
-        var merged = a.mergeSync(a.getDB(), d);
-        if (canon(merged) !== canon(a.getDB())) {
-          applying = true;
-          try { a.setDB(merged); a.saveLocal(); safeRoute(); }
-          catch (e) {}
-          finally { applying = false; }
-          clearTimeout(pushTimer);
-          pushTimer = setTimeout(publish, PUSH_DEBOUNCE_MS);
-        }
-      } catch (e) {}
-      finish();
+  function handleMessage(payload) {
+    var a = api();
+    if (!a) return;
+
+    /* Empty retained payload = shared store was deliberately cleared. */
+    if (!payload || !payload.length) {
+      if (applySnapshot(a, a.emptyDB(), true)) schedulePush();
+      return;
+    }
+
+    var msg;
+    try { msg = JSON.parse(payload); } catch (e) { return; }
+    if (!msg || msg.by === instanceId || !msg.data || typeof msg.data !== 'object') return;
+    var d = msg.data;
+    if (!Array.isArray(d.issues) || !Array.isArray(d.actions) ||
+        !Array.isArray(d.decisions) || !Array.isArray(d.reports)) return;
+
+    if (initialTimer) { clearTimeout(initialTimer); initialTimer = null; }
+    var merged = a.mergeSync(a.getDB(), d);
+    if (applySnapshot(a, merged, true)) {
+      /* Push the converged result once so every computer ends at the same
+         state. When nothing changes, no push happens: this breaks echoes. */
+      schedulePush();
+    }
+  }
+
+  /* Remove the old retained snapshots so no browser can load them again. */
+  function clearLegacyRetained() {
+    if (legacyCleared || !client || !connected) return;
+    legacyCleared = true;
+    LEGACY_TOPICS.forEach(function (t) {
+      try { client.publish(t, '', { qos: 1, retain: true }); } catch (e) {}
     });
-    mc.on('connect', function () { mc.subscribe(TOPIC, { qos: 1 }); });
-    mc.on('error', finish);
-    setTimeout(finish, 9000);
   }
 
   function connectBroker() {
@@ -274,23 +247,21 @@
       connected = true;
       everConnected = true;
       if (switchTimer) { clearTimeout(switchTimer); switchTimer = null; }
-      /* Pull old-broker records once, then merge into the domestic node. */
-      if (!legacyMigrated) { legacyMigrated = true; setTimeout(migrateLegacy, 1200); }
+      clearLegacyRetained();
+
       client.subscribe(TOPIC, { qos: 1 }, function (err) {
         if (err) { setStatus('error', (err && err.message) || 'SUBSCRIBE_FAILED'); return; }
-        /* Seed the shared snapshot from local data. This must NOT depend on
-           receivedRemote: if the other computer's snapshot is a subset of
-           ours, merging changes nothing, so it returns early and never
-           re-publishes — leaving the shared store stuck at the smaller set.
-           Always publish our own (superset) snapshot; the canon fingerprint
-           guard in handleMessage stops any echo loop. */
-        clearTimeout(pushTimer);
-        pushTimer = setTimeout(function () {
-          var a = api();
-          if (a && hasContent(a.getDB())) publish();
+        /* The broker sends the retained snapshot immediately after subscribe.
+           If nothing comes back, this browser is the first one online: seed
+           the shared store from the local cache (which starts empty). */
+        if (initialTimer) clearTimeout(initialTimer);
+        initialTimer = setTimeout(function () {
+          initialTimer = null;
+          if (pendingPush || onLocalSave) schedulePush(0);
           else setStatus('ok');
-        }, PUSH_DEBOUNCE_MS + 600);
+        }, INITIAL_WAIT_MS);
       });
+      if (pendingPush) schedulePush(0);
     });
 
     client.on('message', function (topic, payload) {
@@ -298,16 +269,13 @@
       handleMessage(payload.toString());
     });
 
-    /* A background tab may be throttled by the browser. When it becomes
-       visible again, re-subscribe to force the broker to resend the retained
-       snapshot, then render — so all missed updates appear immediately. */
+    /* A throttled background tab may miss messages. Re-subscribing asks the
+       broker for the retained snapshot again; the merge is idempotent. */
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState !== 'visible') return;
-      if (client && connected) {
-        try { client.subscribe(TOPIC, { qos: 1 }); } catch (e) {}
-      }
+      if (client && connected) { try { client.subscribe(TOPIC, { qos: 1 }); } catch (e) {} }
       pendingRender = false;
-      try { if (api()) api().route(); } catch (e) {}
+      safeRoute();
     });
     window.addEventListener('focus', function () {
       if (!client || !connected) return;
@@ -328,9 +296,6 @@
     });
   }
 
-  /* If the first broker is unreachable (DNS blocked on some networks),
-     quietly fall back to the next one. Only during initial connection —
-     once connected, mqtt.js handles reconnects itself. */
   function tryNextBroker() {
     if (everConnected || switchTimer) return;
     switchTimer = setTimeout(function () {
@@ -354,7 +319,7 @@
     push: function () { publish(); },
     status: function () {
       return {
-        enabled: connected, seenRev: 0, lastSync: lastSync,
+        enabled: connected, lastSync: lastSync,
         lastError: lastError, mode: currentMode
       };
     }

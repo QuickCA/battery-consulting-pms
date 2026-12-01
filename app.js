@@ -3,9 +3,31 @@
    Application logic — single source of truth, local persistence
    ============================================================ */
 
-const STORE_KEY = 'batteryPms.v2';
-// Drop the legacy seeded dataset so no pre-filled demo content survives an upgrade.
-try { localStorage.removeItem('batteryPms.v1'); } catch (e) {}
+const STORE_KEY = 'batteryPms.v3';
+const SYNC_META_KEY = 'batteryPms.syncMeta.v3';
+const RESET_KEY = 'batteryPms.reset';
+const RESET_ID = '20261201m';
+
+/* One-time clean-slate migration for this build:
+   - discard every old local snapshot (v1/v2),
+   - keep the marker so a normal refresh never wipes live data again.
+   The MQTT topic is also moved to v3, so old retained snapshots cannot
+   repopulate the new shared dataset. */
+try {
+  if (localStorage.getItem(RESET_KEY) !== RESET_ID) {
+    ['batteryPms.v1', 'batteryPms.v2', 'batteryPms.syncMeta.v1', 'batteryPms.syncMeta.v2', 'batteryPms.clientId'].forEach(k => localStorage.removeItem(k));
+    localStorage.setItem(RESET_KEY, RESET_ID);
+  }
+} catch (e) {}
+
+const KINDS = ['issues', 'actions', 'decisions', 'reports'];
+const ROW_KEY = { issues: 'issueId', actions: 'actionId', decisions: 'decisionId', reports: '_rid' };
+
+function uid(prefix) {
+  let s = '';
+  try { s = crypto.randomUUID(); } catch (e) { s = Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
+  return (prefix || 'id') + '-' + s.replace(/-/g, '').slice(0, 16);
+}
 
 function weekRange(base) {
   const dt = parseD(base) || new Date();
@@ -23,6 +45,7 @@ function seedDB() {
     decisions: JSON.parse(JSON.stringify(SEED_DECISIONS)),
     reports: JSON.parse(JSON.stringify(SEED_REPORTS)),
     kpis: JSON.parse(JSON.stringify(KPI_DEFS)),
+    deletions: { issues: [], actions: [], decisions: [], reports: [] },
     meta: { project: '欧洲电芯厂良率与产出提升技术咨询', period: weekRange(TODAY).join(' ~ '), updated: TODAY }
   };
 }
@@ -61,6 +84,82 @@ function migrateKpis(db) {
   });
   return db;
 }
+/* ---------------- versioned sync metadata ----------------
+   Every record carries a Lamport-style revision {s,w}. Deletes are kept as
+   tombstones with their own revision, so a stale computer can never bring a
+   deleted record back. The record with the highest revision wins; ties are
+   broken deterministically by writer id. */
+function loadSyncMeta() {
+  try {
+    const m = JSON.parse(localStorage.getItem(SYNC_META_KEY) || 'null');
+    if (m && m.clientId && Number.isFinite(m.seq)) return m;
+  } catch (e) {}
+  return { clientId: uid('pms'), seq: 0 };
+}
+let SYNC_META = loadSyncMeta();
+function saveSyncMeta() {
+  try { localStorage.setItem(SYNC_META_KEY, JSON.stringify(SYNC_META)); } catch (e) {}
+}
+saveSyncMeta();
+function nextRv() {
+  SYNC_META.seq += 1;
+  saveSyncMeta();
+  return { s: SYNC_META.seq, w: SYNC_META.clientId };
+}
+function observeRv(rv) {
+  const s = Number(rv && rv.s || 0);
+  if (s > SYNC_META.seq) { SYNC_META.seq = s; saveSyncMeta(); }
+}
+function rvHigher(a, b) {
+  const as = Number(a && a.s || 0), bs = Number(b && b.s || 0);
+  if (as !== bs) return as > bs;
+  return String(a && a.w || '') > String(b && b.w || '');
+}
+
+function stable(v) {
+  if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
+  if (v && typeof v === 'object') {
+    return '{' + Object.keys(v).sort().filter(k => k !== '_rv').map(k =>
+      JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}';
+  }
+  return JSON.stringify(v) === undefined ? 'null' : JSON.stringify(v);
+}
+function rowKey(kind, r) { return String(r && r[ROW_KEY[kind]] || ''); }
+function ensureSyncShape(db) {
+  if (!db || typeof db !== 'object') db = seedDB();
+  KINDS.forEach(k => {
+    if (!Array.isArray(db[k])) db[k] = [];
+    db[k].forEach(r => {
+      if (!r || typeof r !== 'object') return;
+      if (!rowKey(k, r)) r[ROW_KEY[k]] = uid(k.slice(0, 3).toUpperCase());
+      if (!r._rv) r._rv = { s: 0, w: 'legacy' };
+    });
+  });
+  if (!db.deletions || typeof db.deletions !== 'object') db.deletions = {};
+  KINDS.forEach(k => {
+    if (!Array.isArray(db.deletions[k])) db.deletions[k] = [];
+    db.deletions[k].forEach(t => { if (!t._rv) t._rv = { s: 0, w: 'legacy' }; });
+  });
+  if (!Array.isArray(db.kpis)) db.kpis = JSON.parse(JSON.stringify(KPI_DEFS));
+  db.kpis.forEach(k => { if (!k._rv) k._rv = { s: 0, w: 'legacy' }; });
+  return db;
+}
+function observeAll(db) {
+  KINDS.forEach(k => {
+    (db[k] || []).forEach(r => observeRv(r._rv));
+    ((db.deletions || {})[k] || []).forEach(t => observeRv(t._rv));
+  });
+  (db.kpis || []).forEach(k => observeRv(k._rv));
+}
+function makeHashes(db) {
+  const h = {};
+  KINDS.forEach(k => { h[k] = new Map(db[k].map(r => [rowKey(k, r), stable(r)])); });
+  h.kpis = new Map(db.kpis.map(k => [String(k.id), stable(k)]));
+  return h;
+}
+let LAST_HASHES = null;
+function rebuildHashes(db) { LAST_HASHES = makeHashes(ensureSyncShape(db)); }
+
 function loadDB() {
   try {
     const raw = localStorage.getItem(STORE_KEY);
@@ -72,55 +171,107 @@ function loadDB() {
   return seedDB();
 }
 
-let DB = loadDB();
-function saveDB() {
+let DB = ensureSyncShape(loadDB());
+rebuildHashes(DB);
+observeAll(DB);
+
+function saveLocalOnly() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(DB)); }
   catch (e) { toast('本地存储不可用，本次修改仅在当前页面有效'); }
-  if (window.MqttSync && window.MqttSync.onLocalSave) window.MqttSync.onLocalSave();
 }
-/* Bridge for the cloud sync layer (loaded after this file). The cloud layer
-   uses these accessors so there is a single source of truth for DB. */
-/* Real-time sync merge: the SAME id always means the SAME record. Take the
-   newer copy; never renumber. (mergeDB above is for JSON import, where ID
-   collisions across unrelated files must be renumbered.) Mixing the two
-   semantics makes a two-computer sync renumber records on every echo. */
-function mergeSyncDB(local, incoming) {
-  const out = JSON.parse(JSON.stringify(local || {}));
-  const keys = { issues: 'issueId', actions: 'actionId', decisions: 'decisionId' };
-  const stamp = r => String(r && (r.lastUpdate || r.updated || r.date || r.dateRaised || '') || '');
-  ['issues', 'actions', 'decisions', 'reports'].forEach(kind => {
-    if (!Array.isArray(out[kind])) out[kind] = [];
-    const map = new Map();
-    out[kind].forEach(r => {
-      const id = keys[kind] ? String(r[keys[kind]] || '') : JSON.stringify(r);
-      map.set(id, r);
+
+/* Stamp only what actually changed. Unchanged records keep their revision,
+   so concurrent edits on different records can both survive a merge. */
+function stampChanges(db) {
+  const prev = LAST_HASHES || makeHashes(db);
+  let changed = false;
+  KINDS.forEach(k => {
+    const current = new Map(db[k].map(r => [rowKey(k, r), r]));
+    db[k].forEach(r => {
+      const id = rowKey(k, r), hash = stable(r);
+      if (!prev[k] || !prev[k].has(id) || prev[k].get(id) !== hash) {
+        r._rv = nextRv();
+        changed = true;
+      }
     });
-    (Array.isArray(incoming[kind]) ? incoming[kind] : []).forEach(raw => {
-      const row = JSON.parse(JSON.stringify(raw));
-      const id = keys[kind] ? String(row[keys[kind]] || '') : JSON.stringify(row);
-      const cur = map.get(id);
-      if (!cur) { out[kind].push(row); map.set(id, row); }
-      else if (stamp(row) >= stamp(cur)) { Object.assign(cur, row); }
+    if (prev[k]) prev[k].forEach((hash, id) => {
+      if (current.has(id)) return;
+      const tomb = { id: id, _rv: nextRv(), ts: Date.now() };
+      const list = db.deletions[k];
+      const old = list.find(t => String(t.id) === String(id));
+      if (!old || rvHigher(tomb._rv, old._rv)) {
+        if (old) Object.assign(old, tomb); else list.push(tomb);
+      }
+      changed = true;
     });
   });
-  if (Array.isArray(incoming.kpis)) {
-    if (!Array.isArray(out.kpis)) out.kpis = [];
-    incoming.kpis.forEach(inc => {
-      const k = out.kpis.find(x => String(x.id) === String(inc.id));
-      if (!k) out.kpis.push(inc);
-      else ['baseline', 'target', 'actual'].forEach(f => {
-        if ((k[f] == null || k[f] === '') && inc[f] != null && inc[f] !== '') k[f] = inc[f];
-      });
+  const currentKpis = new Map(db.kpis.map(k => [String(k.id), k]));
+  db.kpis.forEach(k => {
+    const id = String(k.id), hash = stable(k);
+    if (!prev.kpis || !prev.kpis.has(id) || prev.kpis.get(id) !== hash) {
+      k._rv = nextRv();
+      changed = true;
+    }
+  });
+  rebuildHashes(db);
+  return changed;
+}
+
+function saveDB() {
+  DB = ensureSyncShape(DB);
+  const changed = stampChanges(DB);
+  saveLocalOnly();
+  if (changed && window.MqttSync && window.MqttSync.onLocalSave) window.MqttSync.onLocalSave();
+  return changed;
+}
+
+/* Real-time merge: same ID = same record. Highest revision wins, including
+   tombstones; this is what makes deletions stick on every computer. */
+function mergeSyncDB(local, incoming) {
+  const out = ensureSyncShape(JSON.parse(JSON.stringify(local || {})));
+  const inc = ensureSyncShape(JSON.parse(JSON.stringify(incoming || {})));
+  KINDS.forEach(k => {
+    const records = new Map(out[k].map(r => [rowKey(k, r), r]));
+    inc[k].forEach(r => {
+      const id = rowKey(k, r), cur = records.get(id);
+      if (!cur || rvHigher(r._rv, cur._rv)) records.set(id, JSON.parse(JSON.stringify(r)));
     });
-  }
+    const tombs = new Map(out.deletions[k].map(t => [String(t.id), t]));
+    inc.deletions[k].forEach(t => {
+      const id = String(t.id), cur = tombs.get(id);
+      if (!cur || rvHigher(t._rv, cur._rv)) tombs.set(id, JSON.parse(JSON.stringify(t)));
+    });
+    out[k] = Array.from(records.values()).filter(r => {
+      const t = tombs.get(rowKey(k, r));
+      return !t || rvHigher(r._rv, t._rv);
+    });
+    out.deletions[k] = Array.from(tombs.values());
+  });
+  const kpis = new Map(out.kpis.map(k => [String(k.id), k]));
+  inc.kpis.forEach(k => {
+    const id = String(k.id), cur = kpis.get(id);
+    if (!cur || rvHigher(k._rv, cur._rv)) kpis.set(id, JSON.parse(JSON.stringify(k)));
+  });
+  out.kpis = Array.from(kpis.values());
+  observeAll(out);
   return out;
 }
 
 window.__PMS_API__ = {
   getDB: () => DB,
-  setDB: (v) => { DB = v; },
-  saveLocal: () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(DB)); } catch (e) {} },
+  setDB: (v) => { DB = ensureSyncShape(v); rebuildHashes(DB); },
+  saveLocal: saveLocalOnly,
+  applyRemote: (v) => {
+    DB = ensureSyncShape(JSON.parse(JSON.stringify(v || {})));
+    observeAll(DB);
+    rebuildHashes(DB);
+    saveLocalOnly();
+  },
   route: () => route(),
+  refreshBadges: () => { try { updateBadges(); } catch (e) {} },
+  clientId: () => SYNC_META.clientId,
+  seq: () => SYNC_META.seq,
+  emptyDB: () => seedDB(),
   merge: (local, incoming) => mergeDB(local, incoming).db,
   mergeSync: (local, incoming) => mergeSyncDB(local, incoming)
 };
@@ -1312,7 +1463,7 @@ $('#topDate').textContent = TODAY;
 })();
 window.addEventListener('hashchange', route);
 window.addEventListener('i18n:change', () => route());
-saveDB();
+saveLocalOnly();
 route();
 
 

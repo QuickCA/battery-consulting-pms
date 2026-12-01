@@ -1,6 +1,6 @@
 /* Public front-end configuration — no secrets here.
    everyone who opens the app URL uses the SAME shared dataset. */
-window.SYNC_MODE = 'cloud';
+window.SYNC_MODE = 'mqtt';
 
 /* publicConfig returned by the cloud-service environment for this app.
    publishableKey identifies the app only; the server enforces an exact
@@ -17,4 +17,4 @@ window.FREE_AI_PROXY_URL = '';
 
 /* Visible build version — shown next to the sync badge so every computer
    can be checked at a glance. Must match the ?v= tag in index.html. */
-window.APP_VERSION = '20261201k';
+window.APP_VERSION = '20261201m';
