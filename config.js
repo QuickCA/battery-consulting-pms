@@ -14,3 +14,7 @@ window.WORKBUDDY_CLOUD_CONFIG = {
 /* Optional custom AI proxy. Leave empty: the app uses the built-in keyless
    model on the WorkBuddy-hosted domain. */
 window.FREE_AI_PROXY_URL = '';
+
+/* Visible build version — shown next to the sync badge so every computer
+   can be checked at a glance. Must match the ?v= tag in index.html. */
+window.APP_VERSION = '20261201j';

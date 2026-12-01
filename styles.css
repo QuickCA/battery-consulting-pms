@@ -111,6 +111,8 @@ button { cursor: pointer; }
 .sync-badge.sync-busy { color:#8a6200; background:#fff6df; border-color:#f0dc9a; }
 .sync-badge.sync-error { color:#b3261e; background:#fdecea; border-color:#f4c7c3; }
 .sync-badge.sync-local { color:#5b6472; background:#eef0f4; border-color:#d9dde4; }
+.ver-tag { display:inline-flex; align-items:center; padding:4px 7px; border-radius:999px; font-size:10px; font-weight:700; letter-spacing:.02em; white-space:nowrap; color:#475467; background:#f2f4f7; border:1px solid #d9dde4; cursor:pointer; }
+.ver-tag:hover { background:#e8ecf2; }
 .content { padding: 26px 28px 48px; flex: 1; }
 .page-head { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 22px; }
 .page-head h1 { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -.2px; }

@@ -80,12 +80,49 @@ function saveDB() {
 }
 /* Bridge for the cloud sync layer (loaded after this file). The cloud layer
    uses these accessors so there is a single source of truth for DB. */
+/* Real-time sync merge: the SAME id always means the SAME record. Take the
+   newer copy; never renumber. (mergeDB above is for JSON import, where ID
+   collisions across unrelated files must be renumbered.) Mixing the two
+   semantics makes a two-computer sync renumber records on every echo. */
+function mergeSyncDB(local, incoming) {
+  const out = JSON.parse(JSON.stringify(local || {}));
+  const keys = { issues: 'issueId', actions: 'actionId', decisions: 'decisionId' };
+  const stamp = r => String(r && (r.lastUpdate || r.updated || r.date || r.dateRaised || '') || '');
+  ['issues', 'actions', 'decisions', 'reports'].forEach(kind => {
+    if (!Array.isArray(out[kind])) out[kind] = [];
+    const map = new Map();
+    out[kind].forEach(r => {
+      const id = keys[kind] ? String(r[keys[kind]] || '') : JSON.stringify(r);
+      map.set(id, r);
+    });
+    (Array.isArray(incoming[kind]) ? incoming[kind] : []).forEach(raw => {
+      const row = JSON.parse(JSON.stringify(raw));
+      const id = keys[kind] ? String(row[keys[kind]] || '') : JSON.stringify(row);
+      const cur = map.get(id);
+      if (!cur) { out[kind].push(row); map.set(id, row); }
+      else if (stamp(row) >= stamp(cur)) { Object.assign(cur, row); }
+    });
+  });
+  if (Array.isArray(incoming.kpis)) {
+    if (!Array.isArray(out.kpis)) out.kpis = [];
+    incoming.kpis.forEach(inc => {
+      const k = out.kpis.find(x => String(x.id) === String(inc.id));
+      if (!k) out.kpis.push(inc);
+      else ['baseline', 'target', 'actual'].forEach(f => {
+        if ((k[f] == null || k[f] === '') && inc[f] != null && inc[f] !== '') k[f] = inc[f];
+      });
+    });
+  }
+  return out;
+}
+
 window.__PMS_API__ = {
   getDB: () => DB,
   setDB: (v) => { DB = v; },
   saveLocal: () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(DB)); } catch (e) {} },
   route: () => route(),
-  merge: (local, incoming) => mergeDB(local, incoming).db
+  merge: (local, incoming) => mergeDB(local, incoming).db,
+  mergeSync: (local, incoming) => mergeSyncDB(local, incoming)
 };
 
 /* ---------------- helpers ---------------- */
@@ -1259,6 +1296,20 @@ document.addEventListener('input', (e) => {
 });
 
 $('#topDate').textContent = TODAY;
+(function () {
+  const el = $('#appVer');
+  if (el) {
+    const v = window.APP_VERSION || '?';
+    el.textContent = 'v' + v;
+    el.title = (isEn() ? 'Page version: ' : '页面版本：') + v +
+      (isEn() ? '\nClick to check for a newer build' : '\n点击检查是否有新版本');
+    el.style.cursor = 'pointer';
+    el.addEventListener('click', function () {
+      /* Hard reload: bypass the HTML cache and pull the latest build. */
+      location.replace(location.pathname + '?v=' + v + '&r=' + Date.now() + location.hash);
+    });
+  }
+})();
 window.addEventListener('hashchange', route);
 window.addEventListener('i18n:change', () => route());
 saveDB();

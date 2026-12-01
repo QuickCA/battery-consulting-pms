@@ -3,8 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
   <title>电芯技术咨询 · 现场问题闭环管理系统</title>
-  <link rel="stylesheet" href="styles.css?v=20261201h">
+  <link rel="stylesheet" href="styles.css?v=20261201j">
 </head>
 <body>
 <div class="app">
@@ -56,6 +59,7 @@
       </div>
       <div class="top-date" id="topDate">2026-11-23</div>
       <span class="sync-badge sync-busy" id="syncBadge" title="自动同步状态">同步中…</span>
+      <span class="ver-tag" id="appVer" title="页面版本 / Page version">v?</span>
       <button class="btn btn-lang" id="btnLang" title="Switch to English" aria-label="Switch to English">EN</button>
       <button class="btn" id="btnTopIntake">智能录入</button>
       <button class="btn btn-primary" id="btnNewIssue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>新建问题</button>
@@ -70,13 +74,13 @@
 <div class="toast" id="toast"></div>
 
 <!-- MQTT client bundled locally: public broker, no account, no server. -->
-<script src="vendor/mqtt.min.js?v=20261201h"></script>
-<script src="config.js?v=20261201h"></script>
-<script src="data.js?v=20261201h"></script>
-<script src="intake.js?v=20261201h"></script>
-<script src="aiIntake.js?v=20261201h"></script>
-<script src="app.js?v=20261201h"></script>
-<script src="mqttSync.js?v=20261201h"></script>
-<script src="i18n.js?v=20261201h"></script>
+<script src="vendor/mqtt.min.js?v=20261201j"></script>
+<script src="config.js?v=20261201j"></script>
+<script src="data.js?v=20261201j"></script>
+<script src="intake.js?v=20261201j"></script>
+<script src="aiIntake.js?v=20261201j"></script>
+<script src="app.js?v=20261201j"></script>
+<script src="mqttSync.js?v=20261201j"></script>
+<script src="i18n.js?v=20261201j"></script>
 </body>
 </html>

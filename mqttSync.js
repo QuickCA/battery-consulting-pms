@@ -36,6 +36,7 @@
   var lastToastAt = 0;
   var lastPublished = '';
   var receivedRemote = false;
+  var legacyMigrated = false;
 
   function api() { return window.__PMS_API__; }
   function en() { try { return !!(window.I18N && window.I18N.lang === 'en'); } catch (e) { return false; } }
@@ -71,6 +72,15 @@
     if (typeof toast === 'function') toast(en() ? 'Updated from another computer' : '已同步其他电脑的更新');
   }
 
+  function diagTail() {
+    var a = api();
+    var local = a ? a.getDB().issues.length : 0;
+    return (en() ? '\nNode: ' : '\n节点：') + BROKERS[brokerIndex] +
+      (en() ? '\nLocal issues: ' : '\n本机问题数：') + local +
+      (en() ? '\nBuild: ' : '\n版本：') + (window.APP_VERSION || '?') +
+      (lastError ? (en() ? '\nError: ' : '\n错误：') + lastError : '');
+  }
+
   function setStatus(mode, msg) {
     if (msg) lastError = String(msg);
     currentMode = mode;
@@ -98,7 +108,7 @@
     }
     el.textContent = label;
     el.className = 'sync-badge ' + cls;
-    el.title = title;
+    el.title = title + diagTail();
   }
 
   function hasContent(d) {
@@ -139,7 +149,7 @@
     var a = api();
     if (!a) return;
     var local = a.getDB();
-    var merged = a.merge(local, d);
+    var merged = a.mergeSync(local, d);
 
     /* If merging brings nothing new, do nothing at all — no re-render, no
        toast, no re-publish. This is what breaks the two-browser echo loop. */
@@ -171,6 +181,51 @@
     }, PUSH_DEBOUNCE_MS);
   }
 
+  /* One-time migration: computers still running the old build published to
+     the legacy broker. Pull that snapshot in once so their records are not
+     stranded when the fleet moves to the domestic node. */
+  function migrateLegacy() {
+    var MQTT = mqttLib();
+    if (!MQTT || typeof MQTT.connect !== 'function') return;
+    var legacy = BROKERS[BROKERS.length - 1];
+    var mc;
+    try {
+      mc = MQTT.connect(legacy, {
+        clientId: 'legacy-' + instanceId,
+        clean: true, reconnectPeriod: 0, connectTimeout: 8000
+      });
+    } catch (e) { return; }
+    var done = false;
+    var finish = function () {
+      if (done) return;
+      done = true;
+      try { mc.end(true); } catch (e) {}
+    };
+    mc.on('message', function (t, payload) {
+      var s = payload.toString();
+      if (!s) { finish(); return; }
+      try {
+        var j = JSON.parse(s), d = j && j.data;
+        if (!d || !Array.isArray(d.issues)) { finish(); return; }
+        var a = api();
+        if (!a) { finish(); return; }
+        var merged = a.mergeSync(a.getDB(), d);
+        if (canon(merged) !== canon(a.getDB())) {
+          applying = true;
+          try { a.setDB(merged); a.saveLocal(); safeRoute(); }
+          catch (e) {}
+          finally { applying = false; }
+          clearTimeout(pushTimer);
+          pushTimer = setTimeout(publish, PUSH_DEBOUNCE_MS);
+        }
+      } catch (e) {}
+      finish();
+    });
+    mc.on('connect', function () { mc.subscribe(TOPIC, { qos: 1 }); });
+    mc.on('error', finish);
+    setTimeout(finish, 9000);
+  }
+
   function connectBroker() {
     setStatus('busy');
     var MQTT = mqttLib();
@@ -197,19 +252,21 @@
       connected = true;
       everConnected = true;
       if (switchTimer) { clearTimeout(switchTimer); switchTimer = null; }
+      /* Pull old-broker records once, then merge into the domestic node. */
+      if (!legacyMigrated) { legacyMigrated = true; setTimeout(migrateLegacy, 1200); }
       client.subscribe(TOPIC, { qos: 1 }, function (err) {
         if (err) { setStatus('error', (err && err.message) || 'SUBSCRIBE_FAILED'); return; }
-        /* If no retained snapshot exists (first computer / shared data was
-           cleared) but this browser has local data, seed it unconditionally.
-           Wait briefly so a retained message can arrive first. */
+        /* Seed the shared snapshot from local data. This must NOT depend on
+           receivedRemote: if the other computer's snapshot is a subset of
+           ours, merging changes nothing, so it returns early and never
+           re-publishes — leaving the shared store stuck at the smaller set.
+           Always publish our own (superset) snapshot; the canon fingerprint
+           guard in handleMessage stops any echo loop. */
         clearTimeout(pushTimer);
         pushTimer = setTimeout(function () {
           var a = api();
-          if (!receivedRemote && a && hasContent(a.getDB())) {
-            publish();                    /* restore local data to shared store */
-          } else {
-            setStatus('ok');
-          }
+          if (a && hasContent(a.getDB())) publish();
+          else setStatus('ok');
         }, PUSH_DEBOUNCE_MS + 600);
       });
     });
