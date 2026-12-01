@@ -13,7 +13,15 @@
 (function () {
   'use strict';
 
-  var BROKER = 'wss://broker.hivemq.com:8884/mqtt';
+  /* Public MQTT brokers: domestic node first (reachable from CN networks),
+     overseas node as a fallback. No account, no server of our own. */
+  var BROKERS = [
+    'wss://broker-cn.emqx.io:8084/mqtt',
+    'wss://broker.hivemq.com:8884/mqtt'
+  ];
+  var brokerIndex = 0;
+  var everConnected = false;
+  var switchTimer = null;
   var TOPIC = 'battery-pms/shared/v1';   /* all teams on the same link share this topic */
   var PUSH_DEBOUNCE_MS = 600;
   var client = null;
@@ -163,7 +171,7 @@
     }, PUSH_DEBOUNCE_MS);
   }
 
-  function init() {
+  function connectBroker() {
     setStatus('busy');
     var MQTT = mqttLib();
     if (!MQTT || typeof MQTT.connect !== 'function') {
@@ -172,7 +180,7 @@
       return;
     }
     try {
-      client = MQTT.connect(BROKER, {
+      client = MQTT.connect(BROKERS[brokerIndex], {
         clientId: instanceId,
         clean: true,
         keepalive: 30,
@@ -187,6 +195,8 @@
 
     client.on('connect', function () {
       connected = true;
+      everConnected = true;
+      if (switchTimer) { clearTimeout(switchTimer); switchTimer = null; }
       client.subscribe(TOPIC, { qos: 1 }, function (err) {
         if (err) { setStatus('error', (err && err.message) || 'SUBSCRIBE_FAILED'); return; }
         /* If no retained snapshot exists (first computer / shared data was
@@ -210,12 +220,36 @@
     });
 
     client.on('reconnect', function () { setStatus('busy'); });
-    client.on('close', function () { connected = false; if (currentMode !== 'local') setStatus('local', 'LINK_CLOSED'); });
+    client.on('close', function () {
+      connected = false;
+      if (currentMode !== 'local') setStatus('local', 'LINK_CLOSED');
+      tryNextBroker();
+    });
     client.on('offline', function () { connected = false; setStatus('local', 'OFFLINE'); });
     client.on('error', function (e) {
       connected = false;
       setStatus('local', (e && e.message) || 'MQTT_ERROR');
+      tryNextBroker();
     });
+  }
+
+  /* If the first broker is unreachable (DNS blocked on some networks),
+     quietly fall back to the next one. Only during initial connection —
+     once connected, mqtt.js handles reconnects itself. */
+  function tryNextBroker() {
+    if (everConnected || switchTimer) return;
+    switchTimer = setTimeout(function () {
+      switchTimer = null;
+      brokerIndex = (brokerIndex + 1) % BROKERS.length;
+      if (client) { try { client.end(true); } catch (e) {} }
+      connectBroker();
+    }, 2500);
+  }
+
+  function init() {
+    brokerIndex = 0;
+    everConnected = false;
+    connectBroker();
   }
 
   window.MqttSync = {
