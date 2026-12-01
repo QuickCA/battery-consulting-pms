@@ -37,6 +37,7 @@
   var lastPublished = '';
   var receivedRemote = false;
   var legacyMigrated = false;
+  var pendingRender = false;   /* remote data arrived while typing — render later */
 
   function api() { return window.__PMS_API__; }
   function en() { try { return !!(window.I18N && window.I18N.lang === 'en'); } catch (e) { return false; } }
@@ -54,15 +55,36 @@
     return JSON.stringify(o) === undefined ? 'null' : JSON.stringify(o);
   }
 
-  /* Never re-render while the user is typing — otherwise the active input
-     is destroyed mid-entry and new records cannot be entered. */
+  /* Re-render on remote updates, but never destroy an input the user is
+     actively typing into. Defer the render until the field is cleared or
+     loses focus — via the flush listener below — so no update is lost. */
   function safeRoute() {
     var el = document.activeElement;
     var tag = el && el.tagName;
-    if ((tag === 'INPUT' || tag === 'TEXTAREA' || (el && el.isContentEditable)) &&
-        String(el.value || '').trim()) return false;
+    var typing = (tag === 'INPUT' || tag === 'TEXTAREA' || (el && el.isContentEditable)) &&
+        String(el.value || '').trim().length > 0;
+    if (typing) { pendingRender = true; return false; }
+    pendingRender = false;
     try { api().route(); } catch (e) {}
     return true;
+  }
+
+  /* Flush deferred renders: when focus leaves an input (or the user clears
+     it), immediately show any remote updates that arrived meanwhile. */
+  function installFlush() {
+    document.addEventListener('focusout', function () {
+      if (!pendingRender) return;
+      pendingRender = false;
+      try { if (api()) api().route(); } catch (e) {}
+    });
+    document.addEventListener('input', function (e) {
+      if (!pendingRender) return;
+      var el = e.target;
+      if (el && (el.value == null || String(el.value).trim() === '')) {
+        pendingRender = false;
+        try { if (api()) api().route(); } catch (e) {}
+      }
+    });
   }
 
   function notifyUpdate() {
@@ -276,6 +298,22 @@
       handleMessage(payload.toString());
     });
 
+    /* A background tab may be throttled by the browser. When it becomes
+       visible again, re-subscribe to force the broker to resend the retained
+       snapshot, then render — so all missed updates appear immediately. */
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState !== 'visible') return;
+      if (client && connected) {
+        try { client.subscribe(TOPIC, { qos: 1 }); } catch (e) {}
+      }
+      pendingRender = false;
+      try { if (api()) api().route(); } catch (e) {}
+    });
+    window.addEventListener('focus', function () {
+      if (!client || !connected) return;
+      try { client.subscribe(TOPIC, { qos: 1 }); } catch (e) {}
+    });
+
     client.on('reconnect', function () { setStatus('busy'); });
     client.on('close', function () {
       connected = false;
@@ -304,6 +342,7 @@
   }
 
   function init() {
+    installFlush();
     brokerIndex = 0;
     everConnected = false;
     connectBroker();
