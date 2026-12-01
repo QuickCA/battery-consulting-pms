@@ -1063,17 +1063,33 @@ let currentPage = 'dashboard';
 function route() {
   const p = location.hash.replace('#', '') || 'dashboard';
   currentPage = PAGES[p] ? p : 'dashboard';
-  $('#content').innerHTML = PAGES[currentPage].r();
-  $('#crumbPage').textContent = PAGES[currentPage].t;
-  document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.page === currentPage));
+  /* Counters must not depend on a successful page render: one malformed
+     row would otherwise freeze the sidebar badges at stale values. */
   updateBadges();
-  window.scrollTo({ top: 0, behavior: 'instant' });
+  try {
+    $('#content').innerHTML = PAGES[currentPage].r();
+  } finally {
+    $('#crumbPage').textContent = PAGES[currentPage].t;
+    document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.page === currentPage));
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
 }
 function updateBadges() {
   const m = metrics();
   const a = $('#navIssueBadge'), b = $('#navActionBadge');
-  if (a) a.textContent = m.ch.length;
-  if (b) b.textContent = m.overdueActions.length;
+  /* The sidebar badge is a count of ledger entries, not a Critical/High
+     filter — users read it as "how many issues are in the log". */
+  if (a) {
+    a.textContent = DB.issues.length;
+    a.title = (isEn() ? 'Total issues: ' : '台账条目：') + DB.issues.length +
+      ' · ' + (isEn() ? 'Open: ' : '开放：') + m.open.length +
+      ' · ' + (isEn() ? 'Critical/High: ' : '关键/高：') + m.ch.length;
+  }
+  if (b) {
+    b.textContent = DB.actions.length;
+    b.title = (isEn() ? 'Total actions: ' : '台账条目：') + DB.actions.length +
+      ' · ' + (isEn() ? 'Overdue: ' : '超期：') + m.overdueActions.length;
+  }
 }
 
 /* ---------------- export ---------------- */
