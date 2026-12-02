@@ -1996,8 +1996,7 @@ document.addEventListener('click', (e) => {
         intakeItems = found;
         intakeParsed = true;
         window._intakeDraftEn = intakeItems.map(i => i.textEn).filter(Boolean).join('\n\n');
-        toast((en ? 'AI analysis complete — ' : 'AI 分析完成，识别 ')
-          + found.length + (en ? ' items' : ' 条内容'));
+        toast(en ? 'Analysing input…' : '输入内容分析中');
       } else {
         const local = parseIntakeText(text, role);
         toast(aiFallbackToast(en, local.length, ai && ai.status ? ai.status().reason : ''));
