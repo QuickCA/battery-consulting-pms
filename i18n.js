@@ -209,6 +209,7 @@ const I18N_DICT = {
   '尚未上传验证证据。根据治理规则，执行完成不等于关闭，必须有前后数据对比与客户签署。': 'No verification evidence uploaded. Per governance rules, implementation is not closure: before/after data and client sign-off are required.',
   '请先填写关闭证据再关闭': 'Please enter closure evidence before closing',
   '状态推进至': 'Status advanced to',
+  '推进至': 'Advance to',
   '升级级别调整为': 'Escalation level set to',
   '被阻塞 Blocked': 'Blocked',
   '多为客户审批/资源问题': 'Usually client approval / resource issues',

@@ -903,7 +903,7 @@ function openIssue(id) {
     <div class="drawer-foot">
       <button class="btn btn-danger" id="drawerEsc">升级级别</button>
       <button class="btn" id="drawerEdit">编辑</button>
-      ${next ? `<button class="btn btn-teal" id="drawerNext">推进至 ${esc(next)}</button>` : ''}
+      ${next ? `<button class="btn btn-teal" id="drawerNext" data-i18n-en="Advance to ${esc(next)}">推进至 ${esc(next)}</button>` : ''}
     </div>`);
 
   $('#drawerEdit').onclick = () => {

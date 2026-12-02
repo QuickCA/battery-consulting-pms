@@ -17,4 +17,4 @@ window.FREE_AI_PROXY_URL = '';
 
 /* Visible build version — shown next to the sync badge so every computer
    can be checked at a glance. Must match the ?v= tag in index.html. */
-window.APP_VERSION = '20261202b';
+window.APP_VERSION = '20261202c';
