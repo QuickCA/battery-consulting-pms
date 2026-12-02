@@ -312,6 +312,32 @@ function statusLabel(v) {
   if (!v) return v;
   return (!isEn() && STATUS_CN[v]) ? STATUS_CN[v] : v;
 }
+const PRIORITY_CN = { 'Critical': '关键', 'High': '高', 'Medium': '中', 'Low': '低' };
+const IMPACT_CN = {
+  'Safety': '安全', 'Quality': '质量', 'Output': '产出', 'Cost': '成本',
+  'Delivery': '交付', 'Equipment': '设备', 'Other': '其他'
+};
+const ROOT_CAUSE_CN = {
+  'Not Started': '未开始', 'In Progress': '进行中', 'Confirmed': '已确认',
+  'Not Confirmed': '未确认', 'Not Applicable': '不适用'
+};
+const ACTION_TYPE_CN = {
+  'Process': '工艺', 'Equipment': '设备', 'Quality': '质量', 'Data': '数据',
+  'Training': '培训', 'SOP': 'SOP', 'Other': '其他'
+};
+/* Stable data values stay English; only the displayed label follows the UI
+   language. This covers filters, forms, pills and detail panels. */
+function enumLabel(v) {
+  if (v == null || v === '') return v;
+  if (isEn()) return v;
+  return STATUS_CN[v] || PRIORITY_CN[v] || IMPACT_CN[v] ||
+    ROOT_CAUSE_CN[v] || ACTION_TYPE_CN[v] || WORKSTREAM_CN[v] ||
+    (v === 'Yes' ? '是' : v === 'No' ? '否' : v);
+}
+function priorityLabel(v) {
+  if (!v) return v;
+  return (!isEn() && PRIORITY_CN[v]) ? PRIORITY_CN[v] : v;
+}
 
 /* ---------------- row-level ledger actions ----------------
    Urgent entries are pinned first and highlighted across all ledgers.
@@ -515,7 +541,7 @@ function pillStatus(s) {
 }
 function pillPriority(p) {
   const cls = p === 'Critical' ? 'p1' : p === 'High' ? 'p2' : p === 'Medium' ? 'p3' : 's-open';
-  return `<span class="pill ${cls}">${esc(p)}</span>`;
+  return `<span class="pill ${cls}">${esc(priorityLabel(p))}</span>`;
 }
 function pillEsc(e) {
   const cls = e === 'L3' ? 'p1' : e === 'L2' ? 'p2' : 'p3';
@@ -536,7 +562,7 @@ function isOverdueIssue(i) {
   return diffDays(TODAY, i.targetDate) > 0;
 }
 function opts(list, selected) {
-  return list.map(x => `<option value="${esc(x)}"${x === selected ? ' selected' : ''}>${esc(x)}</option>`).join('');
+  return list.map(x => `<option value="${esc(x)}"${x === selected ? ' selected' : ''}>${esc(enumLabel(x))}</option>`).join('');
 }
 function fieldHTML(f, val) {
   if (f.type === 'section') return `<div class="sec-title full"><span class="n">${esc(f.n || '·')}</span>${esc(f.label)}</div>`;
@@ -729,7 +755,7 @@ function renderDashboard() {
   const totStatus = Math.max(1, byStatus.reduce((a, b) => a + b.n, 0));
   const feed = [];
   DB.reports.slice(0, 4).forEach(r => feed.push({ date: r.date, txt: `<b>${esc(disp(r,'reportingLead'))}</b> 提交 ${esc(wsLabel(disp(r,'workstream')))} 跟线报告`, meta: esc(disp(r,'activitiesObservations').slice(0, 70)) + '…', c: 'green' }));
-  DB.issues.slice().sort((a, b) => b.lastUpdate.localeCompare(a.lastUpdate)).slice(0, 4).forEach(i => feed.push({ date: i.lastUpdate, txt: `<b>${esc(disp(i,'issueId'))}</b> 状态更新为 ${esc(disp(i,'status'))}`, meta: esc(disp(i,'problemStatement').slice(0, 68)) + '…', c: i.priority === 'Critical' ? 'red' : '' }));
+  DB.issues.slice().sort((a, b) => b.lastUpdate.localeCompare(a.lastUpdate)).slice(0, 4).forEach(i => feed.push({ date: i.lastUpdate, txt: `<b>${esc(disp(i,'issueId'))}</b> 状态更新为 ${esc(statusLabel(disp(i,'status')))}`, meta: esc(disp(i,'problemStatement').slice(0, 68)) + '…', c: i.priority === 'Critical' ? 'red' : '' }));
   feed.sort((a, b) => b.date.localeCompare(a.date));
 
   return `
@@ -822,7 +848,7 @@ function renderIssues() {
   ${shown.map(i => `<tr data-issue="${esc(disp(i,'issueId'))}" class="${i._urgent ? 'row-urgent' : ''}" style="cursor:pointer">
     <td class="idcell">${esc(disp(i,'issueId'))}${i._urgent ? ' <span class="urgent-flag">' + (isEn() ? 'URGENT' : '紧急') + '</span>' : ''}</td>
     <td><div class="titlecell">${esc(disp(i,'problemStatement').slice(0, 58))}${i.problemStatement.length > 58 ? '…' : ''}</div><div class="sub">${esc(disp(i,'processEquipment'))}</div></td>
-    <td class="small">${esc(disp(i,'impactArea'))}</td>
+    <td class="small">${esc(enumLabel(disp(i,'impactArea')))}</td>
     <td>${pillPriority(i.priority)}</td>
     <td>${pillStatus(i.status)}</td>
     <td class="small">${esc(disp(i,'consultingOwner'))}</td>
@@ -850,9 +876,9 @@ function openIssue(id) {
       <div class="sec-title"><span class="n">1</span>问题事实与证据</div>
       <dl class="detail-grid">
         ${kv('发现日期', esc(disp(i,'dateRaised')))}${kv('工序 / 设备', esc(disp(i,'processEquipment')))}
-        ${kv('影响域', esc(disp(i,'impactArea')))}${kv('目标日期', `<span class="${dueClass(i.targetDate, i.status)}">${esc(disp(i,'targetDate'))}${isOverdueIssue(i) ? ' · 已超期' : ''}</span>`)}
+        ${kv('影响域', esc(enumLabel(disp(i,'impactArea'))))}${kv('目标日期', `<span class="${dueClass(i.targetDate, i.status)}">${esc(disp(i,'targetDate'))}${isOverdueIssue(i) ? ' · 已超期' : ''}</span>`)}
         ${kv('我方负责人', esc(disp(i,'consultingOwner')))}${kv('客户执行人', esc(disp(i,'clientActionOwner')))}
-        ${kv('根因状态', esc(disp(i,'rootCauseStatus')))}${kv('最后更新', esc(disp(i,'lastUpdate')))}
+        ${kv('根因状态', esc(enumLabel(disp(i,'rootCauseStatus'))))}${kv('最后更新', esc(disp(i,'lastUpdate')))}
       </dl>
       <div class="ps-card" style="margin-top:12px"><div class="ps-card-t">问题陈述 / Problem Statement</div>${problemStatementHTML(disp(i,'problemStatement'))}</div>
       <div class="callout" style="margin-top:8px"><b>证据 / 数据：</b>${nl2br(disp(i,'evidenceData')) || '—'}</div>
@@ -886,7 +912,7 @@ function openIssue(id) {
   if (next) $('#drawerNext').onclick = () => {
     i.status = next; i.lastUpdate = TODAY;
     if (next === 'Closed' && !i.closureEvidenceResult) { toast('请先填写关闭证据再关闭'); return; }
-    saveDB(); toast('状态推进至 ' + next); route(); openIssue(id);
+    saveDB(); toast('状态推进至 ' + statusLabel(next)); route(); openIssue(id);
   };
   $('#drawerEsc').onclick = () => {
     const order = ['L1', 'L2', 'L3'];
@@ -914,7 +940,7 @@ function renderActions() {
     <div class="actions"><button class="btn ${actionFilter.over ? 'btn-primary' : ''}" id="btnOverdue">仅看超期</button><button class="btn btn-primary" id="btnNewAction2">+ 新建行动</button></div></div>
   <div class="grid grid-kpi" style="margin-bottom:18px">
     <div class="card kpi danger"><div class="kpi-label">超期行动</div><div class="kpi-value">${DB.actions.filter(a => overdue(a) > 0).length}</div><div class="kpi-foot">自动按到期日计算</div></div>
-    <div class="card kpi warn"><div class="kpi-label">被阻塞 Blocked</div><div class="kpi-value">${DB.actions.filter(a => a.status === 'Blocked').length}</div><div class="kpi-foot">多为客户审批/资源问题</div></div>
+    <div class="card kpi warn"><div class="kpi-label">${esc(statusLabel('Blocked'))}</div><div class="kpi-value">${DB.actions.filter(a => a.status === 'Blocked').length}</div><div class="kpi-foot">多为客户审批/资源问题</div></div>
     <div class="card kpi teal"><div class="kpi-label">待验证</div><div class="kpi-value">${DB.actions.filter(a => a.status === 'Pending Verification').length}</div><div class="kpi-foot">执行 ≠ 关闭</div></div>
     <div class="card kpi"><div class="kpi-label">已关闭并验证</div><div class="kpi-value">${DB.actions.filter(a => a.status === 'Closed' && a.verificationResultEvidence).length}</div><div class="kpi-foot">有验证证据才计入</div></div>
   </div>
@@ -963,10 +989,10 @@ function openAction(id) {
       <div class="sec-title"><span class="n">1</span>行动定义</div>
       <dl class="detail-grid">
         ${kv('关联问题', `${esc(disp(a,'linkedIssueId'))} — ${esc(issue ? issue.problemStatement.slice(0, 60) : '')}`)}
-        ${kv('行动类型', esc(disp(a,'actionType')))}${kv('分配日期', esc(disp(a,'dateAssigned')))}
+        ${kv('行动类型', esc(enumLabel(disp(a,'actionType'))))}${kv('分配日期', esc(disp(a,'dateAssigned')))}
         ${kv('客户执行人', esc(disp(a,'clientActionOwner')))}${kv('我方支持', esc(disp(a,'consultingSupportOwner')))}
         ${kv('到期日', `<span class="${dueClass(a.dueDate, a.status)}">${esc(disp(a,'dueDate'))}</span>`)}${kv('完成日期', esc(disp(a,'completionDate')))}
-        ${kv('完成度', esc(disp(a,'percentComplete')) + '%')}${kv('需升级', esc(disp(a,'escalationRequired')))}
+        ${kv('完成度', esc(disp(a,'percentComplete')) + '%')}${kv('需升级', esc(enumLabel(disp(a,'escalationRequired'))))}
       </dl>
       <div class="callout" style="margin-top:12px"><b>验收标准：</b>${nl2br(disp(a,'expectedOutcomeAcceptanceCriteria')) || '—'}</div>
       ${a.blockerDependency ? `<div class="callout warn" style="margin-top:8px"><b>阻塞 / 依赖：</b>${nl2br(disp(a,'blockerDependency'))}</div>` : ''}
@@ -987,7 +1013,7 @@ function openAction(id) {
     if (next === 'Closed' && !a.verificationResultEvidence) { toast('请先填写验证结果证据'); return; }
     a.status = next;
     if (next === 'Closed') { a.completionDate = TODAY; a.percentComplete = 100; }
-    saveDB(); toast('状态推进至 ' + next); route(); openAction(id);
+    saveDB(); toast('状态推进至 ' + statusLabel(next)); route(); openAction(id);
   };
 }
 
@@ -1058,7 +1084,7 @@ function openDecision(id) {
     const idx = APPROVAL_STATUSES.indexOf(x.approvalStatus);
     x.approvalStatus = APPROVAL_STATUSES[idx + 1] || 'Closed';
     if (x.approvalStatus === 'Approved' && !x.decisionDate) x.decisionDate = TODAY;
-    saveDB(); toast('审批状态推进至 ' + x.approvalStatus); route(); openDecision(id);
+    saveDB(); toast('审批状态推进至 ' + statusLabel(x.approvalStatus)); route(); openDecision(id);
   };
 }
 
@@ -1134,7 +1160,7 @@ function renderWeekly() {
   <div class="card"><div class="card-head"><div><h3 class="card-title">本周项目状态报告</h3><div class="card-sub">欧洲电芯厂良率与产出提升技术咨询 · 技术经理远程评审用</div></div><div class="right"><span class="tag blue">自动生成</span></div></div>
   <div class="card-body">
     <div class="grid grid-kpi" style="margin-bottom:20px">
-      <div class="card kpi"><div class="kpi-label">本周新增问题</div><div class="kpi-value">${newIssues.length}</div><div class="kpi-foot">Critical ${newIssues.filter(i => i.priority === 'Critical').length} 项</div></div>
+      <div class="card kpi"><div class="kpi-label">本周新增问题</div><div class="kpi-value">${newIssues.length}</div><div class="kpi-foot">${esc(priorityLabel('Critical'))} ${newIssues.filter(i => i.priority === 'Critical').length} 项</div></div>
       <div class="card kpi teal"><div class="kpi-label">本周关闭</div><div class="kpi-value">${closedIssues.length}</div><div class="kpi-foot">均有验证证据</div></div>
       <div class="card kpi"><div class="kpi-label">到期行动</div><div class="kpi-value">${dueActions.length}</div><div class="kpi-foot">客户执行 ${dueActions.filter(a => a.status !== 'Closed').length} 项未完成</div></div>
       <div class="card kpi danger"><div class="kpi-label">超期 / 升级</div><div class="kpi-value">${over.length}</div><div class="kpi-foot">已同步例外队列</div></div>
@@ -1142,7 +1168,7 @@ function renderWeekly() {
     <div class="sec-title"><span class="n">1</span>执行摘要</div>
     <div class="callout">${summary}</div>
     <div class="sec-title"><span class="n">2</span>本周新增 / 更新问题</div>
-    <div class="table-wrap"><table class="tbl"><thead><tr><th>ID</th><th>问题</th><th>专业组</th><th>优先级</th><th>状态</th><th>升级</th></tr></thead><tbody>${newIssues.map(i => `<tr><td class="idcell">${esc(disp(i,'issueId'))}</td><td class="titlecell">${esc(disp(i,'problemStatement').slice(0, 60))}…</td><td class="small">${esc(disp(i,'workstream'))}</td><td>${pillPriority(i.priority)}</td><td>${pillStatus(i.status)}</td><td>${pillEsc(i.escalationLevel)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="table-wrap"><table class="tbl"><thead><tr><th>ID</th><th>问题</th><th>专业组</th><th>优先级</th><th>状态</th><th>升级</th></tr></thead><tbody>${newIssues.map(i => `<tr><td class="idcell">${esc(disp(i,'issueId'))}</td><td class="titlecell">${esc(disp(i,'problemStatement').slice(0, 60))}…</td><td class="small">${esc(wsLabel(disp(i,'workstream')))}</td><td>${pillPriority(i.priority)}</td><td>${pillStatus(i.status)}</td><td>${pillEsc(i.escalationLevel)}</td></tr>`).join('')}</tbody></table></div>
     <div class="sec-title"><span class="n">3</span>客户行动承诺与超期</div>
     <div class="table-wrap"><table class="tbl"><thead><tr><th>ID</th><th>行动</th><th>客户责任人</th><th>到期</th><th>状态</th><th>超期</th></tr></thead><tbody>${over.concat(dueActions.filter(a => overdue(a) === 0)).slice(0, 10).map(a => `<tr><td class="idcell">${esc(disp(a,'actionId'))}</td><td class="titlecell">${esc(disp(a,'improvementAction').slice(0, 54))}…</td><td class="small">${esc(disp(a,'clientActionOwner'))}</td><td class="${dueClass(a.dueDate, a.status)}">${esc(disp(a,'dueDate'))}</td><td>${pillStatus(a.status)}</td><td class="${overdue(a) ? 'due-over' : ''}">${overdue(a) ? overdue(a) + 'd' : '—'}</td></tr>`).join('')}</tbody></table></div>
     <div class="sec-title"><span class="n">4</span>待客户决策（审批 SLA 48h）</div>
@@ -1159,7 +1185,7 @@ function renderKnowledge() {
   return `
   <div class="page-head"><div><h1>知识库 · 可复用解决方案</h1><p>关闭/验证阶段的问题自动沉淀为标准案例，供新项目复用</p></div></div>
   <div class="filterbar"><select id="fws"><option value="">全部专业组</option>${opts(WORKSTREAMS, knowFilter)}</select><div class="spacer"></div><div class="count">${list.length} 个案例</div></div>
-  <div class="grid grid-2">${list.map(i => `<div class="card"><div class="card-head"><div><h3 class="card-title">${esc(disp(i,'issueId'))} · ${esc(disp(i,'processEquipment'))}</h3><div class="card-sub">${esc(wsLabel(disp(i,'workstream')))} · ${esc(disp(i,'impactArea'))}</div></div><div class="right">${pillStatus(i.status)}</div></div>
+  <div class="grid grid-2">${list.map(i => `<div class="card"><div class="card-head"><div><h3 class="card-title">${esc(disp(i,'issueId'))} · ${esc(disp(i,'processEquipment'))}</h3><div class="card-sub">${esc(wsLabel(disp(i,'workstream')))} · ${esc(enumLabel(disp(i,'impactArea')))}</div></div><div class="right">${pillStatus(i.status)}</div></div>
     <div class="card-body">
       <div class="small" style="font-weight:700;color:var(--text-2);margin-bottom:4px">问题 / Problem</div><div style="font-size:12.5px;margin-bottom:10px">${problemStatementHTML(disp(i,'problemStatement'))}</div>
       <div class="small" style="font-weight:700;color:var(--text-2);margin-bottom:4px">根因 / Root Cause</div><div class="callout" style="font-size:12px;margin-bottom:10px">${nl2br(disp(i,'rootCauseAnalysis'))}</div>
