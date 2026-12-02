@@ -793,7 +793,7 @@ function renderDashboard() {
       </tbody></table></div>
     </div>
     <div class="card">
-      <div class="card-head"><div><h3 class="card-title">现场动态</h3><div class="card-sub">日报与状态更新</div></div><div class="right"><button class="btn btn-sm" data-go="reports">全部日报</button></div></div>
+      <div class="card-head"><div><h3 class="card-title">现场动态</h3><div class="card-sub">日报与状态更新</div></div></div>
       <div class="card-body"><div class="feed">${feed.slice(0, 7).map(f => `<div class="feed-item"><div class="feed-dot ${f.c}"></div><div class="feed-main"><div class="feed-txt">${f.txt}</div><div class="feed-meta">${esc(f.date)} · ${f.meta}</div></div></div>`).join('')}</div></div>
     </div>
   </div>
@@ -1015,30 +1015,6 @@ function openAction(id) {
     if (next === 'Closed') { a.completionDate = TODAY; a.percentComplete = 100; }
     saveDB(); toast('状态推进至 ' + statusLabel(next)); route(); openAction(id);
   };
-}
-
-/* ---------------- page: reports ---------------- */
-let reportFilter = '';
-function renderReports() {
-  const list = DB.reports.filter(r => !reportFilter || r.workstream === reportFilter);
-  const shown = pinUrgent(list);
-  return `
-  <div class="page-head"><div><h1>每日跟线报告</h1><p>Daily Activity Report · 每个专业组每天一份，只记录事实与证据（工具包 02_Daily Report）</p></div>
-    <div class="actions"><button class="btn btn-primary" id="btnNewReport">+ 提交日报</button></div></div>
-  <div class="filterbar"><select id="fws"><option value="">全部专业组</option>${opts(WORKSTREAMS, reportFilter)}</select><div class="spacer"></div><div class="count">${list.length} 份报告</div></div>
-  ${shown.map(r => `<div class="card ${r._urgent ? 'row-urgent' : ''}" style="margin-bottom:14px"><div class="card-head">
-    <div><h3 class="card-title">${esc(disp(r,'date'))} · ${esc(wsLabel(disp(r,'workstream')))}${r._urgent ? ' <span class="urgent-flag">' + (isEn() ? 'URGENT' : '紧急') + '</span>' : ''}</h3><div class="card-sub">${esc(disp(r,'reportingLead'))} · ${esc(disp(r,'shiftLine'))}</div></div>
-    <div class="right">${r.newIssueIds && r.newIssueIds !== '—' ? `<span class="tag blue">${isEn() ? 'New' : '新增'} ${esc(disp(r,'newIssueIds'))}</span>` : ''}<button class="btn btn-sm" data-edit-report="${esc(r.date + '|' + r.workstream)}">${isEn() ? 'Edit' : '编辑'}</button> ${rowBtns('reports', r)}</div>
-  </div><div class="card-body">
-    <div class="detail-grid" style="grid-template-columns:132px 1fr">
-      <dt>生产背景 / KPI</dt><dd>${esc(disp(r,'productionContextKpi'))}</dd>
-      <dt>跟线观察</dt><dd>${nl2br(disp(r,'activitiesObservations'))}</dd>
-      <dt>需要的行动 / 决策</dt><dd>${nl2br(disp(r,'actionsDecisionsRequired')) || '—'}</dd>
-      <dt>客户接口人</dt><dd>${esc(disp(r,'clientContactOwner'))}</dd>
-      <dt>次日重点</dt><dd>${nl2br(disp(r,'nextDayPriorities'))}</dd>
-      <dt>证据路径</dt><dd class="mono small">${esc(disp(r,'evidenceLink'))}</dd>
-    </div>
-  </div></div>`).join('') || empty('暂无日报')}`;
 }
 
 /* ---------------- page: decisions ---------------- */
@@ -1264,7 +1240,6 @@ const PAGES = {
   dashboard: { t: '总览驾驶舱', r: renderDashboard },
   issues: { t: '技术问题台账', r: renderIssues },
   actions: { t: '改进行动跟踪', r: renderActions },
-  reports: { t: '每日跟线报告', r: renderReports },
   decisions: { t: '技术决策日志', r: renderDecisions },
   team: { t: '团队与 RACI', r: renderTeam },
   kpi: { t: 'KPI 看板', r: renderKpi },
@@ -1342,15 +1317,6 @@ document.addEventListener('click', (e) => {
   if (NewAction) { openActionForm(null); return; }
   const NewDec = e.target.closest('#btnNewDecision');
   if (NewDec) { openForm('新建技术决策', DECISION_FIELDS, null, v => { DB.decisions.push(v); saveDB(); toast('决策已创建'); location.hash = 'decisions'; }, '创建决策'); return; }
-  const NewRep = e.target.closest('#btnNewReport');
-  if (NewRep) { openForm('提交每日跟线报告', REPORT_FIELDS, null, v => { DB.reports.unshift(v); saveDB(); toast('日报已提交'); location.hash = 'reports'; }, '提交日报'); return; }
-  const editRep = e.target.closest('[data-edit-report]');
-  if (editRep) {
-    const [dt, ws] = editRep.dataset.editReport.split('|');
-    const r = DB.reports.find(x => x.date === dt && x.workstream === ws);
-    if (r) openForm('编辑日报 · ' + dt, REPORT_FIELDS, r, v => { Object.assign(r, v); saveDB(); toast('日报已更新'); route(); }, '保存修改');
-    return;
-  }
   const rowAct = e.target.closest('[data-row-act]');
   if (rowAct) {
     const kind = rowAct.dataset.kind;
@@ -1418,7 +1384,6 @@ document.addEventListener('click', (e) => {
 document.addEventListener('change', (e) => {
   if (e.target.id === 'fws') {
     if (currentPage === 'issues') { issueFilter.ws = e.target.value; route(); }
-    else if (currentPage === 'reports') { reportFilter = e.target.value; route(); }
     else if (currentPage === 'knowledge') { knowFilter = e.target.value; route(); }
   }
   if (currentPage === 'issues' && e.target.id === 'fst') { issueFilter.status = e.target.value; route(); }
